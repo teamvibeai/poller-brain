@@ -184,7 +184,7 @@ is_idle_since_last_run() {
   [ -d "$REPORTS_DIR" ] || return 1
 
   local reports
-  reports=$(find "$REPORTS_DIR" -maxdepth 1 -name '*-memory-consolidation.md' 2>/dev/null | sort | tail -n "$IDLE_STREAK_MIN")
+  reports=$(find "$REPORTS_DIR" -maxdepth 1 -name '[0-9]*-memory-consolidation.md' 2>/dev/null | sort | tail -n "$IDLE_STREAK_MIN")
   [ -z "$reports" ] && return 1
 
   local found=0
@@ -234,11 +234,11 @@ is_idle_since_last_run() {
 # yet: checkpoint detection above blocks a fresh start before this cadence check,
 # avoiding a duplicate archive/reset from Step 0.
 #
-# `[0-9]*` (not the bare `*` used above in is_idle_since_last_run) excludes
-# non-date-prefixed report names (e.g. a `recovery-memory-consolidation.md`
-# style file) from winning `sort | tail -n 1` — letters sort after digits, so
-# an unprefixed name would otherwise mask the real newest dated report and
-# permanently fail-open every single heartbeat instead of just once.
+# `[0-9]*` (same as in is_idle_since_last_run above) excludes non-date-prefixed
+# report names (e.g. a `recovery-memory-consolidation.md` style file) from
+# winning `sort | tail -n 1` — letters sort after digits, so an unprefixed name
+# would otherwise mask the real newest dated report and permanently fail-open
+# every single heartbeat instead of just once.
 LATEST_REPORT=$(find "$REPORTS_DIR" -maxdepth 1 -name '[0-9]*-memory-consolidation.md' 2>/dev/null | sort | tail -n 1)
 
 if [ -z "$LATEST_REPORT" ]; then
