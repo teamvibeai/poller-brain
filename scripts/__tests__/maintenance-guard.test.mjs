@@ -22,12 +22,12 @@ function dateAgo(days) {
   return date.toISOString().slice(0, 10)
 }
 
-function brain(t, { today, newestDaysAgo = 3, promoted = false, coverage = zeroPromotion } = {}) {
+function brain(t, { today, newestDaysAgo = 3, promoted = false, olderPromoted = false, coverage = zeroPromotion } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'maintenance-guard-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   mkdirSync(join(dir, 'reports'))
   for (const days of [newestDaysAgo + 1, newestDaysAgo]) {
-    const report = promoted && days === newestDaysAgo
+    const report = (promoted && days === newestDaysAgo) || (olderPromoted && days === newestDaysAgo + 1)
       ? zeroPromotion.replace('No new content — confirmed ✅', 'Updated core/PREFERENCES.md with MEM-12 ✅')
       : coverage
     writeFileSync(join(dir, 'reports', `${dateAgo(days)}-memory-consolidation.md`), report)
@@ -150,6 +150,16 @@ test('T7: a promoted tier still breaks the report-based idle streak', (t) => {
   assert.equal(result.status, 0, result.stdout)
   assert.match(result.stdout, /overdue/)
   assert.doesNotMatch(result.stdout, /idle streak ignored/)
+})
+
+test('a non-date-prefixed report does not push a promoting report out of the idle streak', (t) => {
+  // The older dated report promoted something, so the streak is broken.
+  const dir = brain(t, { olderPromoted: true })
+  writeFileSync(join(dir, 'reports', 'recovery-memory-consolidation.md'), zeroPromotion)
+  const result = guard(dir)
+  assert.equal(result.status, 0, result.stdout)
+  assert.match(result.stdout, /consolidation_needed: true \(overdue/)
+  assert.doesNotMatch(result.stdout, /idle-skip/)
 })
 
 const czechPromotion = zeroPromotion.replace('No new content — confirmed ✅', 'Aktualizováno `core/x.md` (MEM-135) ✅')
