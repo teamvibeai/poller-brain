@@ -71,11 +71,16 @@ Each call makes exactly one `conversations.replies` request and preserves Slack'
 
 **A message missing from one page does NOT prove it was not sent.** A short or empty page can still have a continuation cursor. `has_more: true` means the read is incomplete; a nonempty cursor also sets `has_more: true`. If Slack reports more messages without a cursor, the result is still incomplete. `has_more: false` with no cursor indicates the end of the requested range at read time, not a stable snapshot, an exhaustive read outside the supplied bounds, or proof of delivery/non-delivery. Messages can be added or deleted while paging. Continuation errors (including expired/invalid cursors, rate limits and access failures) return MCP `isError` with `ok: false`; they never establish completeness. The tool does no automatic traversal. Keep any caller-driven traversal bounded by pages/time and report incomplete coverage when stopped or failed.
 
+**Size budget:** the serialized result is at most 60,000 characters. A page that fits is returned as described above. A longer one keeps only whole messages from the start of the page and adds `truncated: true`, `omitted_messages` (left out from this page) and a `hint`; it reports `has_more: true` with no `next_cursor`, because the cursor would skip the omitted messages. Continue exactly as the hint says: the same `channel` and `thread_ts`, `oldest` set to the `ts` of the last returned message, no `cursor`. The thread parent may be returned again (it is left out when it would block new messages). If you used `inclusive: true`, the hint switches it off and adjusts `latest`. A single message that exceeds the budget comes without `blocks` and `attachments` (if still too large, with shortened `text`, and without `reactions`/`files` if those alone are too large) and is marked `message_truncated: true`.
+
 ### read_channel — Read channel history
 - `limit`: Max messages (default: 20)
 - `channel`: Override channel
+- `oldest`, `latest`: Optional lower/upper timestamp strings (1–12 integer digits and 1–6 fractional digits); both exclusive
 
-Returns messages with `user`, `text`, `ts`, `is_bot`, `thread_ts`, `reply_count`, `blocks`, `attachments`, `files` (same shape as `read_thread`).
+Returns messages (newest first) with `user`, `text`, `ts`, `is_bot`, `thread_ts`, `reply_count`, `blocks`, `attachments`, `files` (same shape as `read_thread`).
+
+**Size budget:** the serialized result is at most 60,000 characters. A longer page keeps only whole messages from the start of the page and adds `truncated: true`, `omitted_messages` and a `hint`. Continue with the same `channel`, `latest` set to the `ts` of the last returned message, and the same `oldest` if you gave one. A single message that exceeds the budget is reduced as in `read_thread` and marked `message_truncated: true`.
 
 ### upload_snippet — Upload code/text snippet
 - `title` (required): Snippet title

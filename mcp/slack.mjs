@@ -18,6 +18,7 @@
  */
 
 import { createInterface } from 'readline'
+import { boundResult } from './lib/bound-result.mjs'
 import { validateArgs } from './lib/validate-args.mjs'
 import { validateModalViews } from './lib/validate-modal-views.mjs'
 
@@ -911,7 +912,7 @@ const TOOLS = [
   },
   {
     name: 'read_thread',
-    description: 'Read one page of thread history in Slack order (oldest first; the parent may be included). Returns messages, resolved channel/thread_ts, has_more and next_cursor when present. Continue with cursor=next_cursor, keeping the same destination and time bounds. oldest/latest are exclusive unless inclusive=true. No automatic traversal. has_more=false only describes the end of the requested range at read time, not a stable snapshot or proof of delivery/non-delivery. A message missing from one page does NOT prove it was not sent.',
+    description: 'Read one page of thread history in Slack order (oldest first; the parent may be included). Returns messages, resolved channel/thread_ts, has_more and next_cursor when present. Continue with cursor=next_cursor, keeping the same destination and time bounds. oldest/latest are exclusive unless inclusive=true. No automatic traversal. has_more=false only describes the end of the requested range at read time, not a stable snapshot or proof of delivery/non-delivery. A message missing from one page does NOT prove it was not sent. A result is at most 60,000 characters: a longer page is cut after a whole message and returns truncated: true, omitted_messages, hint, has_more: true and no next_cursor; continue as the hint says (oldest=ts of the last returned message). A single message over the budget is reduced and marked message_truncated: true.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -929,13 +930,15 @@ const TOOLS = [
   },
   {
     name: 'read_channel',
-    description: 'Read recent message history from a channel (not a thread).',
+    description: 'Read recent message history from a channel (not a thread), newest first. oldest/latest are exclusive. A result is at most 60,000 characters: a longer page is cut after a whole message and returns truncated: true, omitted_messages and hint; continue as the hint says (latest=ts of the last returned message). A single message over the budget is reduced and marked message_truncated: true.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
       properties: {
         limit: { type: 'number', description: 'Max messages to return (default: 20)' },
         channel: { type: 'string', description: 'Channel ID (default: current channel)' },
+        oldest: { type: 'string', maxLength: 19, pattern: '^\\d{1,12}\\.\\d{1,6}$(?![\\s\\S])', description: 'Lower message timestamp bound (exclusive)' },
+        latest: { type: 'string', maxLength: 19, pattern: '^\\d{1,12}\\.\\d{1,6}$(?![\\s\\S])', description: 'Upper message timestamp bound (exclusive)' },
       },
     },
   },
@@ -1168,6 +1171,17 @@ function modalPublicationError(stage, code, channel, ts, details) {
 
 // --- Tool handlers ---
 
+// Slack timestamps as integer microseconds; a float cannot hold them exactly.
+function tsMicros(ts) {
+  const [seconds, fraction] = ts.split('.')
+  return BigInt(seconds + fraction.padEnd(6, '0'))
+}
+
+function nextTs(ts) {
+  const micros = String(tsMicros(ts) + 1n).padStart(7, '0')
+  return `${micros.slice(0, -6)}.${micros.slice(-6)}`
+}
+
 async function handleTool(name, args) {
   switch (name) {
     case 'send_message': {
@@ -1376,7 +1390,7 @@ async function handleTool(name, args) {
         }),
       }))
       const nextCursor = result.response_metadata?.next_cursor
-      return {
+      const page = {
         ok: true,
         messages,
         channel,
@@ -1385,6 +1399,20 @@ async function handleTool(name, args) {
         has_more: Boolean(result.has_more || nextCursor),
         ...(nextCursor && { next_cursor: nextCursor }),
       }
+      const { oldest, latest, inclusive } = args
+      return boundResult(page, {
+        // The Slack cursor would skip the omitted messages.
+        shortened: { has_more: true },
+        // Slack returns the parent even when it is below `oldest`.
+        repeatedFirst: Boolean(oldest) && messages[0]?.ts === ts &&
+          (inclusive ? tsMicros(oldest) > tsMicros(ts) : tsMicros(oldest) >= tsMicros(ts)),
+        // The next call is exclusive, so that it cannot stall on the last returned
+        // message; an inclusive upper bound therefore moves up by one microsecond.
+        hint: (lastTs) => `Call read_thread again with channel="${channel}", thread_ts="${ts}", oldest="${lastTs}"` +
+          (latest ? `, latest="${inclusive ? nextTs(latest) : latest}"` : '') +
+          (inclusive ? ', inclusive=false' : '') +
+          ' and no cursor to get the remaining messages.',
+      })
     }
 
     case 'get_permalink': {
@@ -1430,7 +1458,8 @@ async function handleTool(name, args) {
       const channel = args.channel || DEFAULT_CHANNEL
       const limit = args.limit || 20
       if (!channel) throw new Error('channel required')
-      const result = await slackApi('conversations.history', { channel, limit })
+      const { oldest, latest } = args
+      const result = await slackApi('conversations.history', { channel, limit, oldest, latest })
       const messages = (result.messages || []).map((m) => ({
         user: m.user || m.bot_id || 'unknown',
         text: m.text || '',
@@ -1452,7 +1481,11 @@ async function handleTool(name, args) {
           })),
         }),
       }))
-      return { ok: true, messages }
+      return boundResult({ ok: true, messages }, {
+        hint: (lastTs) => `Call read_channel again with channel="${channel}", latest="${lastTs}"` +
+          (oldest ? ` and oldest="${oldest}"` : '') +
+          ' to get the remaining older messages.',
+      })
     }
 
     case 'read_channel_info': {
