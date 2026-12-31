@@ -255,6 +255,74 @@ test('disabled maintenance never repairs', t => {
   assert.deepEqual(b.snapshot(), before)
 })
 
+// A crash around report writing: recovery must leave a brain that can start again.
+const report = (date, ext) => `reports/${date}-memory-consolidation.${ext}`
+const final = date => `chore: consolidate memory (${date})`
+const reportCrashes = [
+  ['an untracked report draft', b => b.write(report(day(), 'md'), 'draft\n')],
+  ['an untracked draft pair', b => { b.write(report(day(), 'md'), 'draft\n'); b.write(report(day(), 'json'), '{}\n') }],
+  ['a staged report draft', b => { b.write(report(day(), 'md'), 'draft\n'); b.git(['add', 'reports']) }],
+  ['a draft of an older date', b => b.write(report(day(3), 'md'), 'draft\n')],
+  ['a modified committed report', b => {
+    b.write(report(day(), 'md'), 'first\n'); b.commit('report'); b.write(report(day(), 'md'), 'second\n')
+  }],
+  ['a deleted committed report', b => {
+    b.write(report(day(1), 'md'), 'first\n'); b.commit('report'); rmSync(join(b.dir, report(day(1), 'md')))
+  }],
+  ["today's committed report without a final commit", b => { b.write(report(day(), 'md'), 'done\n'); b.commit('report') }],
+  ["today's report with a final commit but no pair", b => { b.write(report(day(), 'md'), 'done\n'); b.commit(final(day())) }],
+  ['a final commit whose history check fails', b => {
+    b.write(report(day(), 'md'), 'done\n')
+    b.write(report(day(), 'json'), JSON.stringify({ operationType: 'consolidation',
+      consolidationHistory: { version: 1, cycleDate: day(), startingHead: b.git(['rev-parse', 'HEAD']) } }))
+    b.commit(final(day()))
+  }],
+]
+for (const [name, arrange] of reportCrashes) {
+  test(`recovery after ${name} allows a new cycle`, t => {
+    const b = brain(t)
+    arrange(b)
+    const drafts = b.git(['status', '--porcelain', '--untracked-files=all'])
+    const result = guard(b.dir)
+    assert.match(result.stdout, /auto-recovery closed/)
+    assert.doesNotMatch(result.stdout, /consolidation_inspect/)
+    assert.equal(b.git(['status', '--porcelain', '--untracked-files=all']), '', drafts)
+    assert.equal(state(b.dir).status, 0, state(b.dir).stdout)
+    const started = marker(b.dir, 'start')
+    assert.equal(started.status, 0, started.stdout)
+  })
+}
+
+test('a report changed after the recovery commit blocks again', t => {
+  const b = brain(t)
+  b.write(report(day(), 'md'), 'draft\n')
+  assert.equal(guard(b.dir).status, 1, 'the kept report counts for cadence')
+  b.write(report(day(), 'md'), 'newer\n')
+  b.commit('later report')
+  assert.equal(state(b.dir).status, 1)
+})
+
+test('a failed integrity check in a draft of another date blocks recovery', t => {
+  const b = brain(t)
+  b.write(report(day(3), 'json'), '{"mem-integrity-check": false}\n')
+  const before = b.snapshot()
+  assert.match(guard(b.dir).stdout, /auto-recovery refused \(integrity alarm recorded in reports\//)
+  assert.deepEqual(b.snapshot(), before)
+})
+
+test('a failure after the drafts are committed is finished by the next attempt', t => {
+  const b = brain(t)
+  b.write(report(day(), 'md'), 'draft\n')
+  const real = spawnSync('bash', ['-c', 'command -v mv'], { encoding: 'utf8' }).stdout.trim()
+  const bin = join(b.dir, '.git', 'shim')
+  mkdirSync(bin)
+  writeFileSync(join(bin, 'mv'), `#!/bin/bash\n[[ "\${!#}" == *.broken ]] && exit 1\nexec ${real} "$@"\n`, { mode: 0o755 })
+  assert.equal(guard(b.dir, { PATH: `${bin}:${process.env.PATH}` }).status, 1)
+  assert.match(guard(b.dir).stdout, /auto-recovery closed/)
+  assert.equal(b.recoveries().length, 1)
+  assert.equal(state(b.dir).status, 0)
+})
+
 // #604 review cases. Concurrent resume is covered by the parallel test above,
 // env-override lease bypass by the date-override test; these are the rest.
 test('#604: old owner metadata (PID, host, lease) never blocks or grants anything', t => {

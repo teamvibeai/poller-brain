@@ -6,6 +6,7 @@
 # Repair: repair [BRAIN_DIR] INSPECT_CAPTURE REVIEW_NOTES (paths relative to BRAIN_DIR).
 # auto-recover [BRAIN_DIR] INSPECTION: maintenance-guard.sh only. Under the same
 #   lock, closes (never resumes) a broken cycle, at most once per 24 hours.
+#   Its recovery commit holds any uncommitted report drafts.
 # alarm [BRAIN_DIR] REASON: records an integrity alarm that blocks auto-recovery.
 set -uo pipefail
 ACTION=${1:-}
@@ -69,7 +70,8 @@ refuse() { echo "consolidation_marker: auto-recovery refused ($1)"; exit 2; }
 # Automatic repair. The caller holds the lifecycle lock; every condition is
 # checked before the first write. No process, host or lease heuristics.
 auto_recover() {
-  local observed=$1 inspection status state dirty alarm_status json pattern found recoveries now stamp_epoch subject done_already=false
+  local observed=$1 inspection status state dirty alarm_status json pattern found recoveries now stamp_epoch subject done_already=false reports path
+  local drafts=()
   [ -e "$MARKER" ] || [ -L "$MARKER" ] || refuse 'no start marker'
   inspection=$(inspect)
   status=$?
@@ -93,6 +95,21 @@ auto_recover() {
     [ "$alarm_status" -eq 1 ] || refuse "integrity alarm recorded in $MARKER.alarm"
   fi
   pattern='"mem-integrity-check"[[:space:]]*:[[:space:]]*false'
+  # Report drafts of the broken cycle would block every later start, so the
+  # recovery commit keeps them as they are (nothing is discarded).
+  reports=$(GIT_OPTIONAL_LOCKS=0 git status --porcelain --no-renames --untracked-files=all -- ':(top)reports/' 2>/dev/null) ||
+    refuse 'cannot inspect report changes'
+  while IFS= read -r path; do
+    [[ "${path:3}" =~ ^reports/[0-9]{4}-[0-9]{2}-[0-9]{2}-memory-consolidation\.(md|json)$ ]] || continue
+    # A deleted JSON report was consumed by the platform and blocks nothing.
+    [[ "${path:0:2}" =~ ^(\ D|D\ )$ && "$path" = *.json ]] && continue
+    path=${path:3}
+    if [[ "$path" = *.json ]] && [ -e "$path" ]; then
+      grep -Eq "$pattern" "$path" 2>/dev/null
+      [ $? -eq 1 ] || refuse "integrity alarm recorded in $path (mem-integrity-check)"
+    fi
+    drafts+=(":(top)$path")
+  done <<< "$reports"
   json="reports/$CYCLE_DATE-memory-consolidation.json"
   if [ -e "$json" ]; then
     grep -Eq "$pattern" "$json" 2>/dev/null
@@ -118,10 +135,13 @@ auto_recover() {
 
   prepare_backup "$inspection" "Reason: auto-recovery
 Checked: HEAD contains the starting commit; no unfinished memory/ changes; no recorded integrity alarm"
-  if [ "$done_already" = false ]; then
+  if [ "${#drafts[@]}" -gt 0 ]; then
+    git add -A -- "${drafts[@]}" >/dev/null 2>&1 || refuse 'cannot stage report drafts'
+  fi
+  if [ "$done_already" = false ] || [ "${#drafts[@]}" -gt 0 ]; then
     env -u GIT_AUTHOR_DATE -u GIT_COMMITTER_DATE git -c core.hooksPath=/dev/null \
       commit -q --only --allow-empty --no-verify --no-gpg-sign \
-      -m "chore: consolidate memory recovery ($CYCLE_DATE) from $START_HEAD" >/dev/null 2>&1 ||
+      -m "chore: consolidate memory recovery ($CYCLE_DATE) from $START_HEAD" -- ${drafts[@]+"${drafts[@]}"} >/dev/null 2>&1 ||
       refuse 'cannot commit the recovery record'
   fi
   move_aside

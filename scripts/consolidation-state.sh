@@ -54,14 +54,20 @@ if [ "$MARKER_STATUS" -eq 1 ]; then
 elif [ "$MARKER_STATUS" -ne 0 ]; then
   unknown "$MARKER_OUTPUT; do not start a fresh cycle"
 fi
-# Without a marker, an automatic recovery commit closes all earlier checkpoints.
-RECOVERED=""
-if [ "$MARKER_STATUS" -eq 0 ]; then
-  RECOVERIES=$(git -C "$BRAIN_DIR" log --format='%H %s' --extended-regexp \
-    --grep='^chore: consolidate memory recovery \(' HEAD 2>/dev/null) || unknown "cannot read recovery history"
-  RECOVERED=$(printf '%s\n' "$RECOVERIES" | sed -nE '/^[0-9a-f]+ chore: consolidate memory recovery \([0-9-]+\) from [0-9a-f]+$/{s/ .*//;p;q;}')
-  [ -z "$RECOVERED" ] || HISTORY_RANGE="$RECOVERED..HEAD"
+# An automatic recovery commit closes the reports it holds and, without a
+# marker, all earlier checkpoints and finals.
+RECOVERIES=$(git -C "$BRAIN_DIR" log --format='%H %s' --extended-regexp \
+  --grep='^chore: consolidate memory recovery \(' HEAD 2>/dev/null) || unknown "cannot read recovery history"
+RECOVERED=$(printf '%s\n' "$RECOVERIES" | sed -nE '/^[0-9a-f]+ chore: consolidate memory recovery \([0-9-]+\) from [0-9a-f]+$/{s/ .*//;p;q;}')
+if [ "$MARKER_STATUS" -eq 0 ] && [ -n "$RECOVERED" ]; then
+  HISTORY_RANGE="$RECOVERED..HEAD"
 fi
+# True when this date's report is unchanged since the recovery commit.
+closed_by_recovery() {
+  local report="reports/$1-memory-consolidation.md"
+  [ -n "$RECOVERED" ] && git -C "$BRAIN_DIR" cat-file -e "$RECOVERED:$report" 2>/dev/null &&
+    git -C "$BRAIN_DIR" diff --quiet "$RECOVERED" HEAD -- "$report" 2>/dev/null
+}
 # git --grep also searches commit bodies; filter subjects before selecting.
 if ! CANDIDATES=$(git -C "$BRAIN_DIR" log --format='%H %s' --extended-regexp \
   --grep='^chore: consolidate memory checkpoint \([0-9]{4}-[0-9]{2}-[0-9]{2}\)' "$HISTORY_RANGE" 2>/dev/null); then
@@ -105,7 +111,8 @@ fi
 TODAY=$(date -u +%F) || unknown "cannot determine report date"
 # Support committed legacy completions without checkpoints, but a checkpoint-free
 # report draft (even committed under another subject) is not completion evidence.
-if [ "$CYCLE_DATE" != "$TODAY" ] && [ -f "$BRAIN_DIR/reports/$TODAY-memory-consolidation.md" ]; then
+if [ "$CYCLE_DATE" != "$TODAY" ] && [ -f "$BRAIN_DIR/reports/$TODAY-memory-consolidation.md" ] &&
+   ! closed_by_recovery "$TODAY"; then
   TODAY_FINAL=$(final_for_date "$TODAY") || unknown "cannot read today's final history"
   if [ -z "$TODAY_FINAL" ] || ! pair_in_commit "$TODAY_FINAL" "$TODAY"; then
     unfinished "$TODAY; in progress" "report without committed completion evidence; inspect and reconcile"
@@ -116,7 +123,7 @@ fi
 if [ -z "$CHECKPOINT" ] && [ "$MARKER_STATUS" -eq 0 ]; then
   # Check versioned checkpoint-free completions too; legacy reports need no backfill.
   LATEST_FINAL=$(git -C "$BRAIN_DIR" log --format='%H %s' --extended-regexp \
-    --grep='^chore: consolidate memory \([0-9]{4}-[0-9]{2}-[0-9]{2}\)$' HEAD 2>/dev/null | \
+    --grep='^chore: consolidate memory \([0-9]{4}-[0-9]{2}-[0-9]{2}\)$' "$HISTORY_RANGE" 2>/dev/null | \
     sed -nE '/^[0-9a-f]+ chore: consolidate memory \([0-9]{4}-[0-9]{2}-[0-9]{2}\)$/{p;q;}')
   if [ -n "$LATEST_FINAL" ]; then
     LEGACY_SHA=${LATEST_FINAL%% *}
