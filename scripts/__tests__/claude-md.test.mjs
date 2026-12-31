@@ -137,6 +137,26 @@ const markdownFiles = ['CLAUDE.md', 'MAINTENANCE.md', ...readdirSync(join(root, 
 const slug = heading => heading.toLowerCase().replace(/[^\p{L}\p{N}_\- ]/gu, '').replaceAll(' ', '-')
 const headings = markdown => markdown.split('\n').filter(l => /^#+ /.test(l)).map(l => l.replace(/^#+ /, ''))
 
+// Inline-code paths under docs/, skills/ or scripts/. They are repo-root paths;
+// inside a skill they may also be relative to the skill or one of its parents.
+function missingCodePaths(file, markdown) {
+  const bases = ['.']
+  for (let dir = dirname(file); dir !== '.' && dir !== 'skills'; dir = dirname(dir)) bases.push(dir)
+  const prose = markdown.replace(/^\s*```[\s\S]*?^\s*```/gm, '')
+  return [...prose.matchAll(/`((?:docs|skills|scripts)\/(?:[\w./-]*[\w/])?)(?=[` #:])/g)]
+    .map(([, path]) => path)
+    .filter(path => !bases.some(base => existsSync(join(root, base, path))))
+}
+
+test('a broken inline path is reported in MAINTENANCE.md and in skills', () => {
+  for (const file of ['MAINTENANCE.md', 'skills/memory/consolidate/SKILL.md']) {
+    assert.deepEqual(
+      missingCodePaths(file, 'from `skills/memory/no-such/SKILL.md`, run `scripts/no-such.sh --all` and `docs/no-such.md`'),
+      ['skills/memory/no-such/SKILL.md', 'scripts/no-such.sh', 'docs/no-such.md'],
+    )
+  }
+})
+
 test('links and base-brain paths resolve', () => {
   const broken = []
   for (const file of markdownFiles) {
@@ -149,12 +169,10 @@ test('links and base-brain paths resolve', () => {
       if (!existsSync(full)) broken.push(`${file}: ${target}`)
       else if (anchor && !headings(readFileSync(full, 'utf8')).map(slug).includes(anchor)) broken.push(`${file}: ${target}`)
     }
+    for (const path of missingCodePaths(file, text)) broken.push(`${file}: ${path}`)
     for (const [, path] of text.matchAll(/\$\{?CLAUDE_CONFIG_DIR\}?\/([\w./-]*\w)(?![\w./-]*[<{*])/g)) {
       if (!existsSync(join(root, path))) broken.push(`${file}: $CLAUDE_CONFIG_DIR/${path}`)
     }
-  }
-  for (const [, path] of claude.matchAll(/`((?:docs|skills|scripts)\/[\w./-]+)`/g)) {
-    if (!existsSync(join(root, path))) broken.push(`CLAUDE.md: ${path}`)
   }
   for (const [, name] of claude.matchAll(/(?:the |The )`([a-z-]+)` skill/g)) {
     if (!existsSync(join(root, 'skills', name, 'SKILL.md'))) broken.push(`CLAUDE.md: skill ${name}`)
