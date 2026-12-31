@@ -31,3 +31,27 @@ supply registry coverage, and a real Setext heading owns its section (so a
 foreign citation there reports `foreign-key`). The new parser suite covers
 the review3 fixtures through proposal/apply, full Setext spans, container exits,
 HTML blocks, and the independent raw veto.
+
+## ACTIVE entry count
+
+`scripts/mem-active-count.mjs` prints how the number of unique ACTIVE MEM keys
+changed since the previous completed consolidation (or between `--from` and
+`--to` revisions). Consolidation Step 9a copies the line into its local report.
+It changes no entry and sets no reduction target.
+
+Trade-offs of counting only:
+
+- It shows growth that file size hides, but not whether an entry is useful. Age
+  and low use are no reason to retire one.
+- It compares two snapshots: a key added and retired in between appears in
+  neither number, and merged or reworded entries under one key do not show.
+- A shallow clone without the previous consolidation commit prints only the
+  current count.
+
+To restore a retired entry, set its registry status back to `ACTIVE` (move the
+row back from `MEM_REGISTRY_ARCHIVE.md` if it was archived), and recover its
+content line from git history. The next count reports it as reactivated.
+
+Aggregate reporting to the platform: **not recommended yet**. Counts stay local
+until a few weeks of reports show whether the numbers lead to useful decisions;
+no memory text, keys or per-entry data would be needed even then.
