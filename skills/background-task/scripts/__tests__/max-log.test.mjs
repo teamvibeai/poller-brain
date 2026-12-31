@@ -1,10 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { formatTaskList, listTasks, parseArgs, parseStatus, taskRow } from '../bg-task.mjs'
 
 const launcher = fileURLToPath(new URL('../bg-task.mjs', import.meta.url))
@@ -35,7 +35,7 @@ function fixture(t) {
     }
     assert.fail('task did not finish')
   }
-  return { root, tasks, launch, run }
+  return { root, tasks, env, launch, run }
 }
 
 // "HEAD" + 300000 x's + "END", then exit 7.
@@ -155,4 +155,52 @@ test('a missing command still ends with 127 and its message in the log', async t
 test('--list marks a count from an unfinished task as a lower bound', () => {
   const row = taskRow('20260101T000000Z-1-x', 'pid=1\nlog_dropped_bytes=42\n', { alive: () => false, logBytes: 10 })
   assert.equal(row.log, '10B (truncated, at least 42 bytes dropped)')
+})
+
+test('a failing --max-log pipe setup does not start the command', async t => {
+  const f = fixture(t)
+  f.env.PATH = f.root // no mkfifo here
+  const started = join(f.root, 'started')
+  const { status, log, final } = await f.run(['--max-log', '1K'],
+    `require('node:fs').writeFileSync(${JSON.stringify(started)}, '')`)
+  assert.equal(existsSync(started), false)
+  assert.equal(status.rc, '2')
+  assert.equal(status.workload_pgid, undefined)
+  assert.match(log, /cannot set up --max-log, command not started: .*mkfifo/)
+  assert.match(final, /finished with exit code 2/)
+})
+
+test('a failing write to a capped log is reported and the command is unaffected', async t => {
+  const f = fixture(t)
+  // Preloaded into the runner: positioned writes to output.log fail like on a full disk.
+  // A real full disk or file size limit cannot be set up portably without privileges.
+  const preload = join(f.root, 'full-disk.mjs')
+  writeFileSync(preload, `
+    import fs from 'node:fs'
+    import { syncBuiltinESMExports } from 'node:module'
+    const { openSync, writeSync } = fs
+    const logs = new Set()
+    fs.openSync = (path, ...rest) => {
+      const fd = openSync(path, ...rest)
+      if (String(path).endsWith('output.log')) logs.add(fd); else logs.delete(fd)
+      return fd
+    }
+    fs.writeSync = (fd, ...rest) => {
+      if (logs.has(fd)) throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' })
+      return writeSync(fd, ...rest)
+    }
+    syncBuiltinESMExports()
+  `)
+  f.env.NODE_OPTIONS = `--import=${pathToFileURL(preload).href}`
+  const done = join(f.root, 'done')
+  const { status, log, final } = await f.run(['--max-log', '1K'], `${chatty}
+    setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(done)}, ''), 200)`)
+  assert.equal(log, '')
+  assert.equal(existsSync(done), true)
+  assert.equal(status.state, 'finished')
+  assert.equal(status.rc, '7')
+  assert.equal(status.log_write_error, 'ENOSPC')
+  assert.match(formatTaskList(listTasks(f.tasks)), /\(incomplete: write failed\)/)
+  assert.match(final, /Log incomplete: writing output\.log failed \(ENOSPC\)/)
+  assert.match(final, /\(incomplete log: /)
 })
