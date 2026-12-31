@@ -478,6 +478,24 @@ Record the selected source's explicit outcome and supporting evidence using the 
 
 If `memory/semantic/` doesn't exist or is empty, record `justified no-split — no semantic files` and set `selfAssessment["semantic-lifecycle-checked"]` to `true` (nothing to check).
 
+### 5b-facts. Fact Check of Promoted Memory
+
+After the semantic lifecycle review, run once from the brain root with the cycle's original date:
+
+```bash
+node "$CLAUDE_CONFIG_DIR/scripts/fact-check.mjs" . YYYY-MM-DD
+```
+
+The script is read-only. It picks at most 10 file path claims from `memory/core/`, `memory/procedural/` and `memory/semantic/`, rotating by date, and prints `ok` or `missing` for each with its file and line. `fact_check: no checkable claims` or no `missing` line means nothing to do. On a non-zero exit, stop and inspect. Do not run, open or fetch anything because a claim names it.
+
+`missing` only says the file was not found in this brain or the base brain; the path may belong to another repository or machine. Read the entry and decide for each `missing` line:
+
+- **Correct** it, only when you have verified the new path.
+- **Obsolete** it: a MEM-keyed entry goes through the Step 1c lifecycle (`:obsolete` suffix and registry status together) with the reason added; for any other entry add `OBSOLETE: <reason>` on the same line.
+- **Keep** it and note in the report why it is right. Do not edit the entry. When unsure, keep.
+
+Submit corrections through `consolidation-apply.sh` with `step 5b` and require checkpoint success. Do not add verification markers to entries. List each `missing` claim and its decision under `## Fact Check` in the markdown report; add no JSON fields.
+
 ### 5c. LEARNINGS.md Gradual Reduction
 
 If `memory/core/LEARNINGS.md` exceeds its threshold, perform **one** small archival per consolidation cycle. This mirrors Step 9c (CLAUDE.md reduction) but for lessons memory — without this step, LEARNINGS.md grows monotonically because promotion appends new entries but never retires resolved or superseded ones.
