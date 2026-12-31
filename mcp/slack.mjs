@@ -798,6 +798,55 @@ async function deleteOwnMessage(channel, ts) {
   }
 }
 
+// users.info results, shared by get_user_info and resolveDisplayName. The pending
+// request is cached so parallel calls share it; failures are evicted so a later
+// call can retry.
+const _userCache = new Map()
+function fetchUser(userId) {
+  let pending = _userCache.get(userId)
+  if (!pending) {
+    pending = slackApi('users.info', { user: userId }).then((info) => {
+      if (!info.user) throw new Error('Slack API users.info: response has no user')
+      return info.user
+    })
+    pending.catch(() => _userCache.delete(userId))
+    _userCache.set(userId, pending)
+  }
+  return pending
+}
+
+const USER_ID_INPUT = /^(?:<@([UW][A-Z0-9]+)>|([UW][A-Z0-9]+))$/
+
+// Builds the get_user_info result field by field: anything else Slack sends
+// (email, phone, other profile fields) must never reach the agent.
+async function getUserInfo(input) {
+  const match = typeof input === 'string' ? USER_ID_INPUT.exec(input) : null
+  if (!match) throw new Error('get_user_info: invalid user_id, expected one Slack user ID (U..., W... or <@U...>)')
+  const userId = match[1] || match[2]
+  let u
+  try {
+    u = await fetchUser(userId)
+  } catch (err) {
+    if (err.message === 'Slack API users.info: user_not_found') {
+      throw new Error(`get_user_info: user_not_found, Slack has no user ${userId} visible to this bot. Check the ID.`)
+    }
+    if (err.message === 'Slack API users.info: missing_scope') {
+      throw new Error('get_user_info: missing_scope, the Slack bot token lacks permission to read users (users:read). A workspace admin has to grant it.')
+    }
+    throw err
+  }
+  const realName = u.real_name?.trim() || u.profile?.real_name?.trim() || null
+  return {
+    ok: true,
+    user_id: userId,
+    display_name: u.profile?.display_name?.trim() || realName,
+    real_name: realName,
+    is_bot: Boolean(u.is_bot),
+    deleted: Boolean(u.deleted),
+    tz: u.tz || null,
+  }
+}
+
 // Resolve a Slack user_id to a friendly display name. Caches per-process for
 // the session lifetime since display names rarely change mid-conversation.
 const _userInfoCache = new Map()
@@ -805,8 +854,7 @@ async function resolveDisplayName(userId) {
   if (!userId) return userId
   if (_userInfoCache.has(userId)) return _userInfoCache.get(userId)
   try {
-    const info = await slackApi('users.info', { user: userId })
-    const u = info.user || {}
+    const u = await fetchUser(userId)
     const name =
       u.profile?.display_name?.trim() ||
       u.real_name?.trim() ||
@@ -1131,6 +1179,18 @@ const TOOLS = [
         types: { type: 'string', description: 'Comma-separated Slack conversation types to include (default: "public_channel,private_channel,mpim,im")' },
         limit: { type: 'number', minimum: 1, description: 'Max channels to return (default: 200, capped at 1000)' },
       },
+    },
+  },
+  {
+    name: 'get_user_info',
+    description: 'Resolve one Slack user ID to a name (read-only). Returns user_id, display_name, real_name, is_bot, deleted and tz. Use it instead of asking people who an ID belongs to.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        user_id: { type: 'string', description: 'User ID: U..., W... or a mention <@U...>' },
+      },
+      required: ['user_id'],
     },
   },
   {
@@ -1755,6 +1815,10 @@ async function handleTool(name, args) {
         cursor = result.response_metadata?.next_cursor || null
       } while (cursor && channels.length < limit)
       return { ok: true, channels }
+    }
+
+    case 'get_user_info': {
+      return getUserInfo(args.user_id)
     }
 
     case 'search_users': {
