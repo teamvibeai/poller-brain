@@ -57,7 +57,7 @@ test('A1: omitted flag keeps legacy parsing, prompt, task artifacts and default 
   assert.equal(invalid.status, 2)
   assert.equal(invalid.stderr, 'bg-task: --ttl must be an integer number of seconds\n' +
     'usage: bg-task.mjs [--name NAME] [--ttl SECONDS] [--note TEXT] [--notify-on REGEX] ' +
-    '[--quiet-checkpoints | --checkpoint-interval SECONDS | --eager-checkpoints] [--stdin-file PATH] [--dry-run] -- <command...>\n' +
+    '[--quiet-checkpoints | --checkpoint-interval SECONDS | --eager-checkpoints] [--stdin-file PATH] [--max-log BYTES[K|M]] [--dry-run] -- <command...>\n' +
     '       bg-task.mjs --list\n')
   const dir = f.dirOf(f.launch([], 'console.log("legacy")'))
   const status = await done(dir)
@@ -83,7 +83,7 @@ something to act on. It runs to the end of this message.
 --- bg-task-output ---
 ok`)
   assert.equal(formatTaskList([taskRow('old', 'state=finished\nrc=0\nterminal_drop=ok\n')]),
-    'NAME  STATE     RC  RAN  ENDED  WAKE\nold   finished  0               dropped\n\n1 task, 0 still running')
+    'NAME  STATE     RC  RAN  ENDED  WAKE     LOG\nold   finished  0               dropped  -\n\n1 task, 0 still running')
 })
 
 test('A2: invalid contracts are rejected before any runner/workload spawn', t => {

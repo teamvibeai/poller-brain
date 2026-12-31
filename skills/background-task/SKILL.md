@@ -158,9 +158,10 @@ describe a timeout as a success.
 | `--quiet-checkpoints` | on when no interval/eager flag is given | Suppress automatic interim checkpoints; `--notify-on` matches still fire — see *Interim output*. Mutually exclusive with `--checkpoint-interval` and `--eager-checkpoints`. |
 | `--checkpoint-interval SECONDS` | — | Opt into periodic checkpoints: "flush no more often than every N seconds" — see *Interim output*. Must be a positive integer strictly less than `--ttl`. Mutually exclusive with `--quiet-checkpoints` and `--eager-checkpoints`. |
 | `--eager-checkpoints` | off | Opt into fast checkpoints: flush on a 1.5s quiet period OR the TTL-derived ceiling, whichever comes first — see *Interim output*. Mutually exclusive with `--quiet-checkpoints` and `--checkpoint-interval`. |
+| `--max-log BYTES[K\|M]` | no limit | Cap `output.log` for a chatty command — see *Limiting the log size*. An invalid value is refused before anything starts. |
 | `--dry-run` | off | Runs the command for real but writes drops to `inbox-drops.jsonl` in the task dir instead of `.inbox/` — nothing lands in Slack. |
 | `-- <command…>` | required | Everything after `--` is the command. Not a shell string — no pipes or redirects unless you wrap it in `bash -c "…"`. |
-| `--list` | — | Read-only: every task for this channel with state, exit code, runtime, and whether the terminal drop was written. Adds outcome columns when a contract task is present. Needs no environment beyond `TEAMVIBE_CHANNEL_ID`. |
+| `--list` | — | Read-only: every task for this channel with state, exit code, runtime, whether the terminal drop was written, and the log size. Adds outcome columns when a contract task is present. Needs no environment beyond `TEAMVIBE_CHANNEL_ID`. |
 | `--list --outcomes` | — | Explicitly show outcome columns even for old/process-only directories; these say `not verified`. |
 
 There is no `--thread`/`--channel` flag. Every drop goes to `INBOX_THREAD_ID` — the thread
@@ -280,28 +281,42 @@ Artifacts live in `$PERSISTENT_STORAGE_PATH/bg-tasks/<channel id>/<task id>/`: `
 checkpoint, the terminal drop verdict), and `inbox-drops.jsonl` under `--dry-run`. The
 drops themselves tell you the path — read `output.log` there when a chunk isn't enough.
 
-Nothing here is ever deleted or capped, on purpose: `output.log` is the full record of a
-task you may not have been told about, and a wrapper that silently truncated or swept it
-would lose exactly the evidence you came looking for. The cost is that this grows without
-bound on storage shared by every brain on the poller. If you need space back, look at
-`--list` first and delete specific finished task dirs yourself — deliberately, not on a
-timer.
+**Nothing here is ever deleted automatically.** That is a decision, not a gap: `output.log`
+may be the only record of a task you were never told about, and the directories nobody has
+read are exactly the ones that look oldest, so sweeping by age would remove them first. The
+log is also complete unless you pass `--max-log`. The cost is that storage shared by every
+brain on the poller grows without bound. If you need space back, look at `--list` first and
+delete specific finished task dirs yourself — deliberately, not on a timer.
 
-Two different problems hide behind "it grows", and only one of them is about old tasks:
+### Limiting the log size
 
-- **Old dirs pile up.** Nothing sweeps them. Slow, visible, and yours to clean up.
-- **One task fills the volume while it runs.** A command emitting hundreds of MB does that
-  in a single run, and no retention policy helps — the dir isn't old yet. Don't put such a
-  command in the background at all: only ~1500 bytes reach any single checkpoint or the
-  terminal drop, so the other 400 MB bought you nothing but a full shared disk. Redirect the bulk
-  somewhere you chose, or filter it before it reaches the log.
+One command emitting hundreds of MB fills the shared volume in a single run, while only
+~1500 bytes reach any checkpoint or the terminal drop. Redirect or filter the bulk, or cap
+the log:
+
+```bash
+node "$CLAUDE_CONFIG_DIR/skills/background-task/scripts/bg-task.mjs" \
+  --name scrape --ttl 3600 --max-log 5M -- ./chatty-scrape.sh
+```
+
+`K` is 1024 bytes and `M` is 1024 K. The command keeps running past the limit and its exit
+code is its own. `output.log` keeps the first `--max-log` bytes and a rolling tail of the
+last 64 KB, with a line between them saying how many bytes were dropped, so the file can
+exceed the limit by 64 KB plus that line. Dropped bytes are gone for good. Truncation is
+reported in `status` (`log_dropped_bytes=`), in the `LOG` column of `--list` and in the
+terminal message. While a task runs, the `status` and `--list` counts may lag by about 10 s.
+`--notify-on` still sees all output, including what the log later drops.
+
+With `--max-log` the command writes into a pipe rather than a file. The limit covers only
+what goes to stdout and stderr, not files the command writes itself. A descendant that
+leaves the process group and is still writing after the task ends gets a broken pipe.
 
 ## Finding tasks you weren't told about
 
 ```
 $ node bg-task.mjs --list
-NAME        STATE     RC  RAN  ENDED                     WAKE
-demo-build  finished  3   0s   2026-07-28T08:23:37.776Z  dropped
+NAME        STATE     RC  RAN  ENDED                     WAKE     LOG
+demo-build  finished  3   0s   2026-07-28T08:23:37.776Z  dropped  42B
 
 1 task, 0 still running
 ```
