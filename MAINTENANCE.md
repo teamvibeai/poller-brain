@@ -140,6 +140,17 @@ The JSON file is written at the same time as the markdown report, in the same co
     "counts": {"current": 0, "outdated": 0, "modified": 0, "waiting-upstream": 0, "own": 0, "not-discovered": 0},
     "entries": []
   },
+  "startupContext": {
+    "baseClaudeMdBytes": 0,
+    "channelClaudeMdBytes": 0,
+    "channelImportsBytes": 0,
+    "baseSkillsBytes": 0,
+    "baseSkillsCount": 0,
+    "channelSkillsBytes": 0,
+    "channelSkillsCount": 0,
+    "skippedImports": 0,
+    "totalBytes": 0
+  },
   "brainCommitSha": "abc123def456789..."
 }
 ```
@@ -163,6 +174,7 @@ The JSON file is written at the same time as the markdown report, in the same co
 | `rescueBranches` | `object` | Self-reported state of this brain's own outstanding git "rescue" branches — `conflict/<brainId>-<timestamp>` refs the platform pushes to `origin` when a brain's push hits a real (non-auto-rebasable) conflict, so no commits are lost (`teamvibeai/teamvibe.ai#247`). Populated by running `git ls-remote origin 'refs/heads/conflict/<own-brainId>-*'` — **not** `git branch -r --list`, which only sees already-fetched refs and misses branches pushed by the platform since the brain's last fetch. `count` (int): number of matching refs found for this brain's own `<brainId>` prefix (never another brain's — see "Rescue Branch Detection" below). `oldestAgeDays` (int \| null): age in days of the oldest match, derived from the `<timestamp>` segment embedded in its ref name; `null` when `count` is 0 or any matching timestamp is uncertain. `refs` (string[]): the full matching ref names. Omit this object if the remote query fails; record the failure in `observations` instead of reporting zero refs. Detection and required age-based escalation — see "Rescue Branch Detection" for the durable ledger, uncertainty handling, prohibition on automated resolution, and cleanup convention. Used by the eval pipeline's fleet-wide "outstanding rescue branches" signal (count + oldest age). |
 | `skills` | `object` | Output of `brain-skills report` (`data`): `counts` per state (`current`, `outdated`, `modified`, `waiting-upstream`, `own`, `not-discovered`) and `entries` with each skill's state and provenance. Run every maintenance session; see "Skills" below. |
 | `brainCommitSha` | `string` | Output of `git rev-parse HEAD` at the time of the report |
+| `startupContext` | `object` | Optional. Sizes of the text every session loads at startup. From the brain root, run `node "$CLAUDE_CONFIG_DIR/scripts/startup-context.mjs" .` and copy the `STARTUP_CONTEXT_JSON` object. UTF-8 bytes: `baseClaudeMdBytes`, `channelClaudeMdBytes`, `channelImportsBytes` (the channel `CLAUDE.md` `@` imports, recursive, depth 5), `baseSkillsBytes` and `channelSkillsBytes` (skill `name` and `description` frontmatter), `totalBytes` (sum of the byte fields). Counts: `baseSkillsCount`, `channelSkillsCount`, `skippedImports` (imports pointing outside the brain and base directories, not read). Missing files count as 0. If the script fails, omit the field. Reports without it stay valid. |
 
 **Rules:**
 - `operationType` is a REQUIRED top-level field (`consolidation` or `reflection`) — the poller permanently deletes any report missing it, with no retry, before it reaches the eval pipeline. Always set it and verify it is present before committing.
