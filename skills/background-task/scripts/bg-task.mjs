@@ -11,7 +11,7 @@
 // Reliability bar: BEST-EFFORT (see SKILL.md). Survives the launching session. Does NOT
 // survive a poller restart. Never present it to a user as a durability guarantee.
 import { ChildProcess, spawn } from 'node:child_process'
-import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { freezeCompletionContract, readCompletionContract, taskOutcomeOf } from './completion-contract.mjs'
@@ -24,7 +24,7 @@ const TTL_MAX = 21600
 
 const USAGE =
   'usage: bg-task.mjs [--name NAME] [--ttl SECONDS] [--note TEXT] [--notify-on REGEX] ' +
-  '[--quiet-checkpoints | --checkpoint-interval SECONDS | --eager-checkpoints] [--stdin-file PATH] [--dry-run] -- <command...>\n' +
+  '[--quiet-checkpoints | --checkpoint-interval SECONDS | --eager-checkpoints] [--stdin-file PATH] [--max-log BYTES[K|M]] [--dry-run] -- <command...>\n' +
   '       bg-task.mjs --list'
 
 function die(msg, code = 2) {
@@ -65,7 +65,7 @@ export function parseArgs(argv, env = {}) {
     const a = argv[i]
     if (a === '--') { i++; break }
     if (a === '--list') return { list: true, ...(argv.includes('--outcomes') ? { outcomes: true } : {}) }
-    const needsValue = ['--name', '--ttl', '--note', '--notify-on', '--checkpoint-interval', '--stdin-file', '--completion-contract'].includes(a)
+    const needsValue = ['--name', '--ttl', '--note', '--notify-on', '--checkpoint-interval', '--stdin-file', '--completion-contract', '--max-log'].includes(a)
     if (needsValue && i + 1 >= argv.length) return { error: `${a} needs a value` }
     switch (a) {
       case '--name': opts.name = argv[++i]; break
@@ -77,6 +77,15 @@ export function parseArgs(argv, env = {}) {
       case '--completion-contract':
         if (!argv[i + 1]) return { error: '--completion-contract needs a nonempty path' }
         opts.completionContract = resolve(argv[++i]); break
+      case '--max-log': {
+        const m = /^(\d+)([KM]?)$/.exec(argv[++i])
+        const bytes = m ? Number(m[1]) * { '': 1, K: 1024, M: 1024 * 1024 }[m[2]] : 0
+        if (!Number.isSafeInteger(bytes) || bytes <= 0) {
+          return { error: '--max-log must be a positive number of bytes, optionally with a K or M suffix' }
+        }
+        opts.maxLog = bytes
+        break
+      }
       case '--notify-on': opts.notifyOn = argv[++i]; break
       case '--quiet-checkpoints': opts.quietCheckpoints = true; break
       case '--checkpoint-interval': opts.checkpointInterval = argv[++i]; opts.checkpointIntervalGiven = true; break
@@ -252,6 +261,20 @@ function wakeStateOf(kv, state, now) {
   return 'pending'
 }
 
+const formatBytes = (n) => n < 1024 ? `${n}B`
+  : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)}K`
+    : `${(n / 1024 / 1024).toFixed(1)}M`
+
+// Size of output.log, plus what --max-log cut out of it. Until the task has ended the
+// recorded count lags behind, and a vanished runner never records the final one.
+function logColumn(kv, state, bytes) {
+  const size = bytes === undefined ? '-' : formatBytes(bytes)
+  const failed = kv.log_write_error ? ' (incomplete: write failed)' : ''
+  if (!kv.log_dropped_bytes) return size + failed
+  const atLeast = kv.state ? '' : 'at least '
+  return `${size} (truncated, ${atLeast}${kv.log_dropped_bytes} bytes dropped)${failed}`
+}
+
 export function taskRow(id, statusText, opts = {}) {
   const kv = parseStatus(statusText)
   const m = /^(\d{8}T\d{6}Z)-(\d+)-(.*)$/.exec(id)
@@ -274,6 +297,7 @@ export function taskRow(id, statusText, opts = {}) {
     ended: kv.ended || '',
     elapsed,
     wake: wakeStateOf(kv, state, now),
+    log: logColumn(kv, state, opts.logBytes),
     ...taskOutcomeOf(kv, state),
   }
 }
@@ -302,16 +326,18 @@ export function listTasks(root, opts = {}) {
           if (JSON.parse(readFileSync(join(root, id, 'contract.json'), 'utf8')).mode === 'evidence-v1') contractMode = 'evidence-v1'
         } catch { /* old task directory */ }
       }
-      return taskRow(id, status, { ...at, contractMode })
+      let logBytes
+      try { logBytes = statSync(join(root, id, 'output.log')).size } catch { /* no output yet */ }
+      return taskRow(id, status, { ...at, contractMode, logBytes })
     })
     .sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
 }
 
 export function formatTaskList(rows, { outcomes = false } = {}) {
   if (!rows.length) return 'no background tasks recorded for this channel'
-  const head = { name: 'NAME', state: 'STATE', rc: 'RC', elapsed: 'RAN', ended: 'ENDED', wake: 'WAKE' }
-  const cols = ['name', 'state', 'rc', 'elapsed', 'ended', 'wake']
-  // Keep legacy-only listings byte-identical unless the reader opts into outcomes.
+  const head = { name: 'NAME', state: 'STATE', rc: 'RC', elapsed: 'RAN', ended: 'ENDED', wake: 'WAKE', log: 'LOG' }
+  const cols = ['name', 'state', 'rc', 'elapsed', 'ended', 'wake', 'log']
+  // Legacy-only listings get no outcome columns unless the reader opts into outcomes.
   if (outcomes || rows.some(row => row.mode === 'evidence-v1')) {
     Object.assign(head, { mode: 'MODE', taskOutcome: 'TASK_OUTCOME', outcomeReason: 'REASON', assessment: 'ASSESSMENT' })
     cols.push('mode', 'taskOutcome', 'outcomeReason', 'assessment')

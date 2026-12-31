@@ -19,11 +19,14 @@ import { StringDecoder } from 'node:string_decoder'
 import { lifecycleOf, parseStatus, secretArgEnvName } from './bg-task.mjs'
 export { secretArgEnvName }
 import { assessCompletion } from './completion-contract.mjs'
+import { createCappedLog } from './capped-log.mjs'
 
 const TAIL_BYTES = 1500
 const NOTE_CHARS = 1000 // see noteOf: the note is the only agent-authored field in the payload
 const KILL_GRACE_MS = 5000
 const TIMEOUT_RC = 124 // same code GNU `timeout` uses, so docs and habits carry over
+// How often the growing dropped-byte count of a --max-log task is appended to status.
+const DROPPED_NOTE_MS = 10_000
 const INBOX_DROP_ATTEMPTS = 5
 // --notify-on scan (see createNotifyScanner).
 const SCAN_CHUNK_BYTES = 16 * 1024
@@ -230,8 +233,18 @@ export function createNotifyScanner(path, pattern, {
     base += window.length - carry.length
   }
 
+  const consume = (chunk, found) => {
+    offset += chunk.length
+    const text = decoder.write(chunk)
+    // The decoder holds back the bytes of a character this read only started.
+    const held = decoder.lastNeed ? decoder.lastTotal - decoder.lastNeed : 0
+    search(text, offset - held, found)
+  }
+
   return {
     get offset() { return offset },
+    // For output that arrives as a stream instead of being read back from the file.
+    feed: consume,
     scan(found = noMatches()) {
       let fd
       try {
@@ -245,11 +258,7 @@ export function createNotifyScanner(path, pattern, {
           if (n <= 0) break
           // With more output waiting, stop at a line end so $ cannot match mid-line.
           if (offset + n < size) n = buf.lastIndexOf(0x0a, n - 1) + 1 || n
-          offset += n
-          const text = decoder.write(buf.subarray(0, n))
-          // The decoder holds back the bytes of a character this read only started.
-          const held = decoder.lastNeed ? decoder.lastTotal - decoder.lastNeed : 0
-          search(text, offset - held, found)
+          consume(buf.subarray(0, n), found)
         }
       } catch { /* retried at the next check */ } finally {
         if (fd !== undefined) try { closeSync(fd) } catch { /* ignore */ }
@@ -326,6 +335,7 @@ export function noteOf(dir, limit = NOTE_CHARS) {
 export function buildPrompt({
   name, state, rc, ttl, dir, tail, cmd = [], elapsedSec, siblings = 0,
   note = '', fence = 'bg-task-output', killedBy, signalSent, childRc, residualCleanup, completion,
+  logDropped = 0, logError = '',
 }) {
   const why = state === 'timed-out'
     ? `hit its ${ttl}s TTL and was killed`
@@ -368,12 +378,16 @@ export function buildPrompt({
   // reads as if it were outside one. "Opening marker to the end of the message" cannot be
   // broken that way. It also puts the largest and least valuable field last, which is
   // where downstream truncation should bite.
+  const logState = (logDropped
+    ? `\nLog truncated: --max-log dropped ${logDropped} bytes from the middle of output.log`
+    : '') + (logError ? `\nLog incomplete: writing output.log failed (${logError})` : '')
+  const logLabel = logDropped || logError ? 'incomplete log' : 'full output'
   return `A background task you launched in an earlier session has ${why}.
 
 Task: ${name}
 Command: ${cmd.join(' ') || '(unknown)'}
-State: ${state}${rcLine}${killed}${elapsed}${cleanup}${outcome}
-Directory: ${dir}   (full output: ${join(dir, 'output.log')})${intent}
+State: ${state}${rcLine}${killed}${elapsed}${cleanup}${outcome}${logState}
+Directory: ${dir}   (${logLabel}: ${join(dir, 'output.log')})${intent}
 
 Pick the work back up from here. Report the real outcome — if it failed or timed out,
 say so instead of retrying blindly.${also}
@@ -391,12 +405,12 @@ ${tail.trim() || '(no output)'}`
 // without bound relative to how long the task has been running.
 export function buildCheckpointPrompt({
   name, dir, chunk, truncated, elapsedSec, ttl, note = '', fence = 'bg-task-output',
-  matched = false, ended = false,
+  matched = false, ended = false, logDropped = 0,
 }) {
   const intent = note ? `\nWhy it was launched: ${note}` : ''
-  const trunc = truncated
-    ? '\n(Only the most recent output is shown here — the full record is in output.log.)'
-    : ''
+  const trunc = (truncated
+    ? `\n(Only the most recent output is shown here${logDropped ? '.' : ' — the full record is in output.log.'})`
+    : '') + (logDropped ? `\n(Log truncated: --max-log has dropped ${logDropped} bytes from output.log so far.)` : '')
   const earlier = matched
     ? '\n(--notify-on matched output older than the latest lines; excerpts marked [--notify-on match] come first.)'
     : ''
@@ -407,7 +421,7 @@ export function buildCheckpointPrompt({
 
 Task: ${name}
 Ran so far: ${elapsedSec}s (TTL ${ttl}s)
-Directory: ${dir}   (full output: ${join(dir, 'output.log')})${intent}
+Directory: ${dir}   (${logDropped ? 'truncated log' : 'full output'}: ${join(dir, 'output.log')})${intent}
 
 No action needed unless the output below asks for something time-sensitive — a device-auth
 code, a confirmation prompt, anything that can't wait for the task to finish.
@@ -481,7 +495,7 @@ export function writeInboxMessage(threadId, text, dir, dry) {
 }
 
 async function main() {
-  const { dir, ttl, name, threadId, dryRun, notifyOn, quietCheckpoints, checkpointInterval, eagerCheckpoints, cmd, cwd, stdinFile, note: taskNote, completionContract } =
+  const { dir, ttl, name, threadId, dryRun, notifyOn, quietCheckpoints, checkpointInterval, eagerCheckpoints, cmd, cwd, stdinFile, note: taskNote, completionContract, maxLog } =
     parseRunnerArgs(process.argv.slice(2))
   const dry = dryRun ? '1' : '0'
   const statusPath = join(dir, 'status')
@@ -502,8 +516,22 @@ async function main() {
   if (checkpointIntervalMs > 0) note([`checkpoint_interval=${checkpointIntervalSec}s`])
   if (eagerCheckpointsOn) note(['eager_checkpoints=1'])
 
+  let sink            // only with --max-log; otherwise the command writes output.log itself
+  let logError = ''
+  let notedDropped = 0
+  let notedDroppedAt = 0
+  const noteDropped = (final = false) => {
+    const dropped = sink?.dropped
+    if (!dropped || dropped === notedDropped) return
+    if (!final && Date.now() - notedDroppedAt < DROPPED_NOTE_MS) return
+    try { note([`log_dropped_bytes=${dropped}`]) } catch { return } // disk full
+    notedDropped = dropped
+    notedDroppedAt = Date.now()
+  }
+
   const finish = ({ rc, timedOut = false, killedBy, signalSent, childRc, residualCleanup, command = cmd }) => {
     const state = timedOut ? 'timed-out' : 'finished'
+    noteDropped(true) // before state=, so no reader sees a finished task without it
     note([
       `state=${state}`,
       ...(rc === null || rc === undefined ? [] : [`rc=${rc}`]),
@@ -518,7 +546,8 @@ async function main() {
       note([`task_outcome=${completion.taskOutcome}`, `outcome_reason=${completion.reason}`, `assessment=${completion.assessmentRef}`])
     }
     const finalPrompt = buildPrompt({
-      name, state, rc, ttl, dir, tail: tailOf(logPath), cmd: command,
+      name, state, rc, ttl, dir, tail: sink ? sink.tail(TAIL_BYTES) : tailOf(logPath), cmd: command,
+      logDropped: sink?.dropped, logError,
       elapsedSec: Math.round((Date.now() - startedAt) / 1000),
       siblings: countRunningSiblings(dirname(dir), dir), note: noteOf(dir),
       fence: `bg-task-output-${randomBytes(4).toString('hex')}`,
@@ -562,7 +591,36 @@ async function main() {
       return
     }
   }
-  const out = openSync(logPath, 'a')
+  const scanner = notifyOn ? createNotifyScanner(logPath, notifyOn) : null
+  let streamFound = noMatches() // --max-log: matches not yet sent
+  if (maxLog) {
+    try {
+      sink = createCappedLog(logPath, maxLog, {
+        onLines: (chunk) => scanner?.feed(chunk, streamFound),
+        onError: (e) => {
+          logError = e.code || e.message
+          try { note([`log_write_error=${logError}`]) } catch { /* disk full */ }
+        },
+      })
+    } catch (e) {
+      // Never fall back to an unlimited log the launcher asked us not to write.
+      appendFileSync(logPath, `bg-task: cannot set up --max-log, command not started: ${e.message}\n`)
+      finish({ rc: 2 })
+      process.exitCode = 2
+      return
+    }
+    note([`max_log=${maxLog}`])
+  }
+  const logSize = () => sink ? sink.total : statSync(logPath).size
+  const logDelta = (from, end) => sink ? sink.delta(from, TAIL_BYTES, end) : deltaOf(logPath, from, TAIL_BYTES, end)
+  const newMatches = () => {
+    if (!sink) return scanner.scan()
+    sink.releaseLines() // a prompt without a newline counts too
+    const found = streamFound
+    streamFound = noMatches()
+    return found
+  }
+  const out = sink ? sink.writeFd : openSync(logPath, 'a')
   // detached so the command gets its own process group, cleaned up on leader exit
   // as well as TTL. Descendants that create a new session escape this group.
   const child = spawn(cmd[0], cmd.slice(1), { cwd, stdio: [stdinFile ? 'pipe' : 'ignore', out, out], detached: true,
@@ -587,14 +645,13 @@ async function main() {
   let checkpoints = 0
   const forceFlushMs = flushIntervalSec(ttl) * 1000
 
-  const scanner = notifyOn ? createNotifyScanner(logPath, notifyOn) : null
-
   const sendCheckpoint = (fields) => {
     checkpoints++
     writeInboxMessage(threadId, buildCheckpointPrompt({
       name,
       dir,
       ...fields,
+      logDropped: sink?.dropped,
       elapsedSec: Math.round((Date.now() - startedAt) / 1000),
       ttl,
       note: noteOf(dir),
@@ -606,7 +663,7 @@ async function main() {
   const flush = (found) => {
     // With --notify-on, never flush past what has been scanned: a match delivered by a
     // periodic checkpoint first would be reported again when the scan reaches it.
-    const { text, truncated, size, start } = deltaOf(logPath, lastFlushOffset, TAIL_BYTES, scanner?.offset)
+    const { text, truncated, size, start } = logDelta(lastFlushOffset, scanner?.offset)
     const matches = found ? unseenMatches(found, text ? start : Infinity) : ''
     if (!text && !matches) return // nothing new since the last checkpoint — never wake for silence
     const chunk = matches && text ? `${matches}\n[latest output]\n${text}` : matches || text
@@ -616,8 +673,10 @@ async function main() {
   }
 
   const checkTimer = setInterval(() => {
+    sink?.persist()
+    noteDropped()
     let size
-    try { size = statSync(logPath).size } catch { return }
+    try { size = logSize() } catch { return }
     if (size > lastSeenSize) { lastWriteAt = Date.now(); lastSeenSize = size }
 
     // --notify-on bypasses both triggers below for output that can't wait. It scans with
@@ -626,7 +685,7 @@ async function main() {
     // dropping low-value noise, not about silencing a pattern the launcher explicitly
     // asked to hear about immediately.
     if (scanner) {
-      const found = scanner.scan()
+      const found = newMatches()
       if (found.excerpts.length) { flush(found); return }
     }
     if (size <= lastFlushOffset) return // nothing unflushed — nothing to decide
@@ -706,7 +765,9 @@ async function main() {
 
   const { rc, killedBy, childRc } = await new Promise((resolve) => {
     child.on('error', (e) => {
-      appendFileSync(logPath, `bg-task: cannot start command: ${e.message}\n`)
+      const message = `bg-task: cannot start command: ${e.message}\n`
+      if (sink) sink.append(Buffer.from(message))
+      else appendFileSync(logPath, message)
       resolve({ rc: 127 })
     })
     child.on('exit', (code, signal) => {
@@ -745,12 +806,14 @@ async function main() {
     clearTimeout(killTimer)
   }
 
+  await sink?.close()
+
   if (scanner) {
     // Scan what is left. Bounded by the size now, in case an escaped descendant still writes.
     let end = 0
-    try { end = statSync(logPath).size } catch { /* nothing to scan */ }
-    const found = noMatches()
-    for (let last = -1; scanner.offset < end && scanner.offset > last;) {
+    try { end = logSize() } catch { /* nothing to scan */ }
+    const found = sink ? streamFound : noMatches()
+    for (let last = -1; !sink && scanner.offset < end && scanner.offset > last;) {
       last = scanner.offset
       scanner.scan(found)
     }
