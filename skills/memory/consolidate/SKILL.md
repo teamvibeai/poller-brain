@@ -524,6 +524,8 @@ A valid hit prints `previously rejected, unchanged: N` plus current source locat
 
 An entry the script cannot find cited anywhere (or only ever cited ambiguously, or bundles multiple keys) is left with its full narrative — that's expected, not a failure.
 
+If the script prints a `trim exhausted:` line, copy it once into the `## LEARNINGS.md Promoted-Entry Trim` report section, even when there are no candidates. Do not review the cached candidates again.
+
 ### 6. Regenerate SUMMARY.md and append consolidation history
 
 **Required history append (including zero promotions):** After regenerating SUMMARY.md below and before Step 6a, read the durable marker with `consolidation-marker.sh inspect .` and use its original UTC cycle date and full starting HEAD. Derive `YYYY` and `Hn` from that date: January–June is H1, July–December is H2. Append to `memory/episodic/archive/consolidation-history-YYYY-Hn.md`, even across midnight, June/July or December/January. Create the archive if absent; preserve every existing byte. Append exactly this bounded record, substituting the marker identity and a factual, substantive single-line description of work already performed:
@@ -841,6 +843,8 @@ npx tsx "$CLAUDE_CONFIG_DIR/skills/memory/scripts/mem-registry-trim.ts" --comple
 6. If `MEM_REGISTRY.md` is under its (scaled) threshold, skip this step. If nothing is proposed, skip logging only when there are no ownership or coverage rejections, cached hits or warnings to report.
 
 **Incremental path (a promotion Step 1b/4 just wrote and grep-verified THIS run):** you already know the exact key, destination file, and line because you just wrote and verified it. Apply it immediately: `--apply --only <that key>`. The same content-coverage guard still runs: if rejected, preserve the complete entry text in the destination first and rerun; never bypass rejection with a hand edit.
+
+If the script prints a `trim exhausted:` line, copy it once into the `## MEM_REGISTRY Promoted-Row Trim` report section, even when there are no candidates. Do not review the cached candidates again.
 
 A row the script cannot find cited anywhere (or only ever cited ambiguously) is left with its full narrative — that's expected, not a failure, whether that's because it's genuinely not yet promoted or because a candidate was reviewed and rejected.
 
