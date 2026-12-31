@@ -706,6 +706,11 @@ If `memory/MEM_REGISTRY.md` exists:
 2. **Verify presence** — for each ACTIVE key, grep across `memory/` (excluding `MEM_REGISTRY.md`, `daily/`, `.trim-review-state.json` and generated consolidation-progress bookkeeping) to confirm the key exists in at least one content file. A missing ACTIVE key = integrity violation. Step 5c's pointer-stub mode leaves the key in `LEARNINGS.md` (via the stub), so this check is unaffected by it either way — an ACTIVE key whose *only* home is `episodic/archive/` (e.g. because a later edit dropped the stub) is a Step 5c discoverability violation even though this grep would still find it there.
 3. **Check sequence (legacy IDs only)** — extract numbers only from complete `MEM-<n>` IDs (never a dated ID prefix), verify gaps match REMOVED/OBSOLETE entries in the registry. An unexplained gap = potential data loss.
 4. **Compare with previous run** — if the previous consolidation report exists, compare ACTIVE counts. A decrease without corresponding OBSOLETE/REMOVED entries = alarm.
+5. **Track the net change** — run from the brain root:
+   ```bash
+   npx tsx "$CLAUDE_CONFIG_DIR/skills/memory/scripts/mem-active-count.mjs" .
+   ```
+   It only reads, comparing unique ACTIVE keys in the registry and its archive with the previous completed consolidation commit. Copy its one output line into `## MEM Audit` in the markdown report (no new JSON report fields). Exit 3 (`MISMATCH`): investigate every listed key. A `missing` key is item 4's alarm. A key with `other status` is also an alarm unless this brain's own lifecycle documents that status; then record why. Any other failure: write `MEM ACTIVE net change: unavailable (<reason>)` and continue.
 
 Record results in the markdown report under `## MEM Audit`:
 ```markdown
@@ -714,6 +719,7 @@ Record results in the markdown report under `## MEM Audit`:
 - ACTIVE: 10, OBSOLETE: 1, REMOVED: 1
 - New this cycle: 2 (MEM-011, MEM-012)
 - Obsoleted this cycle: 0
+- MEM ACTIVE since 0123456789ab: before 8, after 10, added 2, reactivated 0, retired OBSOLETE 0, retired REMOVED 0
 - Integrity: ✅ all ACTIVE keys found in content files
 - Sequence (legacy IDs only): ✅ no unexplained gaps
 ```
