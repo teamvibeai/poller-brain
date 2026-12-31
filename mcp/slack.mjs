@@ -566,6 +566,123 @@ function wrapBoldEmbeddedUrl(text) {
   )
 }
 
+// Code spans and fenced blocks, as [{ start, end, ticks }] in order. A run of
+// 3+ backticks closes at the next such run (unclosed: code to the end); 1-2
+// backticks close at the next run of equal length on the same line. Closers are
+// precomputed backwards so the whole scan stays linear (poller-brain#794).
+function findCodeSpans(text) {
+  let line = 0
+  let newline = text.indexOf('\n')
+  const runs = [...text.matchAll(/`+/g)].map((m) => {
+    while (newline !== -1 && newline < m.index) {
+      line++
+      newline = text.indexOf('\n', newline + 1)
+    }
+    return { start: m.index, end: m.index + m[0].length, ticks: m[0].length, line }
+  })
+  const next = new Map()
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const key = Math.min(runs[i].ticks, 3)
+    runs[i].closer = next.get(key)
+    next.set(key, i)
+  }
+  const spans = []
+  for (let i = 0; i < runs.length; i++) {
+    const { start, ticks, closer } = runs[i]
+    const close = runs[closer]
+    if (ticks >= 3) {
+      spans.push({ start, end: close ? close.end : text.length, ticks })
+      if (!close) break
+      i = closer
+    } else if (close && close.line === runs[i].line) {
+      spans.push({ start, end: close.end, ticks })
+      i = closer
+    }
+  }
+  return spans
+}
+
+// Inline code holding nothing but one http(s) URL is not clickable in Slack.
+// URLs with `*`, `{}`, `<>`, `|` or trailing punctuation are patterns or
+// placeholders, and a span glued to other characters would corrupt the link, so
+// those stay as written. Next to a `*` the URL is emitted as `<url>` so the
+// asterisk cannot be swallowed into the href (poller-brain#225).
+function unwrapCodeUrls(text) {
+  let out = ''
+  let copied = 0
+  for (const { start, end, ticks } of findCodeSpans(text)) {
+    if (ticks !== 1) continue
+    const url = text.slice(start + 1, end - 1)
+    if (!/^https?:\/\/[^\s<>{}|*`]+$/.test(url) || /[.,;:!?_~]$/.test(url)) continue
+    const before = text[start - 1] ?? ''
+    const after = text[end] ?? ''
+    if (!/^[\s({"'„“‚‘«—–*]?$/.test(before) || !/^[\s.,;:!?)}"'“”‘’»…—–*]?$/.test(after)) continue
+    out += text.slice(copied, start) + (before === '*' || after === '*' ? `<${url}>` : url)
+    copied = end
+  }
+  return out + text.slice(copied)
+}
+
+// GFM `**text**` → Slack `*text*`. Markers must be an exact pair on one line,
+// hug the text and be bounded by whitespace/punctuation, which leaves powers
+// (`2**3`), globs (`src/**/x.ts`) and unpaired markers alone. Matching runs on a
+// copy with code blanked out (`"` is a valid boundary, so bold around or next to
+// code still works). `keepTables` skips pipe-table rows that are about to move
+// into a GFM `markdown` block, where `**` is correct.
+function fixDoubleAsteriskBold(text, { keepTables = false } = {}) {
+  let mask = ''
+  let copied = 0
+  for (const { start, end } of findCodeSpans(text)) {
+    mask += text.slice(copied, start) + text.slice(start, end).replace(/[^\n]/g, '"')
+    copied = end
+  }
+  mask += text.slice(copied)
+  if (keepTables) {
+    const lines = mask.split('\n')
+    const table = lines.map(isTableLine)
+    mask = lines
+      .map((l, i) => (table[i] && (table[i - 1] || table[i + 1]) ? 'x'.repeat(l.length) : l))
+      .join('\n')
+  }
+  const bold = /(?<![^\s([{"'„“‚‘«—–])\*\*(?![\s/\\*])([^*\n]+)(?<![\s/\\])\*\*(?![^\s.,;:!?)\]}"'“”‘’»…—–<-])/g
+  let out = ''
+  copied = 0
+  for (const m of mask.matchAll(bold)) {
+    const from = m.index + 2
+    const to = from + m[1].length
+    let inner = text.slice(from, to)
+    // A URL right before the closing `*` would swallow it (#225, #322).
+    const url = m[1].match(/(?<!\S)(https?:\/\/[^\s<>|"]*[^\s<>|".,;:!?])([.,;:!?]*)$/)
+    const solo = url?.index === 0
+    if (url && !solo) inner = `${inner.slice(0, url.index)}<${url[1]}>${url[2]}`
+    out += text.slice(copied, m.index) + (solo ? inner : `*${inner}*`)
+    copied = to + 2
+  }
+  return out + text.slice(copied)
+}
+
+// The one text repair chain for messages, updates and upload comments. Code
+// unwrapping and bold run before the URL repairs so combinations such as
+// **`https://…`** end up as a clean link.
+function repairSlackText(rawText, { keepTables = false } = {}) {
+  if (typeof rawText !== 'string') return { text: rawText, transformed: null }
+  const normalized = normalizeHtmlEntities(rawText)
+  const unwrapped = unwrapCodeUrls(normalized)
+  const bolded = fixDoubleAsteriskBold(unwrapped, { keepTables })
+  const stripped = stripBoldWrappedUrl(bolded)
+  const text = wrapBoldEmbeddedUrl(stripped)
+  const flags = {}
+  if (unwrapped !== normalized) flags.code_wrapped_url_unwrapped = true
+  if (bolded !== unwrapped) flags.double_asterisk_bold_fixed = true
+  if (stripped !== bolded) flags.bold_url_stripped = true
+  if (text !== stripped) flags.bold_url_wrapped = true
+  if (!Object.keys(flags).length) return { text, transformed: null }
+  const reason = flags.bold_url_stripped || flags.bold_url_wrapped
+    ? 'bold_wrapped_url_in_text'
+    : 'markdown_repaired_in_text'
+  return { text, transformed: { reason, ...flags } }
+}
+
 // Pure payload builder for send_message: decides final blocks / effective text /
 // transform echo BEFORE any network I/O, so the three-way branch (auto-convert
 // vs section-prepend vs verbatim passthrough) is unit-testable without Slack.
@@ -575,24 +692,12 @@ function wrapBoldEmbeddedUrl(text) {
 // table, opt-out/passthrough keeps the #224 warning). No behavior change vs the
 // prior inline logic — this is an extraction to lock the branches regressibly.
 function buildSendPayload(args, { hasModals = false } = {}) {
-  // #225 fix runs first and unconditionally on `text` (not gated behind the
-  // agentSuppliedBlocks opt-out like the table converter): even when the agent
-  // supplies its own blocks, `text` is still sent — either prepended as a
-  // section or as the notification fallback — so the same rendering bug would
-  // reach Slack either way. HTML-entity normalization (#243) runs before it —
-  // order doesn't matter functionally (disjoint patterns) but boldUrlFixed /
-  // boldUrlWrapped below are measured against the entity-normalized text, not
-  // raw, so they only flag actual bold-url repairs. #322's wrap runs after
-  // #225's strip (see wrapBoldEmbeddedUrl comment for why order matters).
-  const rawText = args.text
-  const htmlNormalized = typeof rawText === 'string' ? normalizeHtmlEntities(rawText) : rawText
-  const stripped = typeof htmlNormalized === 'string' ? stripBoldWrappedUrl(htmlNormalized) : htmlNormalized
-  const text = typeof stripped === 'string' ? wrapBoldEmbeddedUrl(stripped) : stripped
-  const boldUrlFixed = stripped !== htmlNormalized
-  const boldUrlWrapped = text !== stripped
-
+  // Repairs apply to `text` even when the agent supplies its own blocks: it is
+  // still sent, as a prepended section or as the notification fallback.
   const agentBlocks = args.blocks ? [...args.blocks] : []
   const agentSuppliedBlocks = agentBlocks.length > 0
+  const { text, transformed: repaired } = repairSlackText(args.text, { keepTables: !agentSuppliedBlocks })
+
   const tableWarning = computePipeTableWarning(text)
 
   let blocks = agentBlocks
@@ -611,15 +716,9 @@ function buildSendPayload(args, { hasModals = false } = {}) {
     blocks = [...textToSections(text), ...agentBlocks]
   }
 
-  if (boldUrlFixed) {
-    transformed = transformed
-      ? { ...transformed, bold_url_stripped: true }
-      : { reason: 'bold_wrapped_url_in_text', bold_url_stripped: true }
-  }
-  if (boldUrlWrapped) {
-    transformed = transformed
-      ? { ...transformed, bold_url_wrapped: true }
-      : { reason: 'bold_wrapped_url_in_text', bold_url_wrapped: true }
+  if (repaired) {
+    // The table conversion keeps its own `reason`.
+    transformed = transformed ? { ...repaired, ...transformed } : repaired
   }
 
   return { blocks, effectiveText, transformed, tableWarning, agentSuppliedBlocks }
@@ -882,7 +981,7 @@ const TOOLS = [
       type: 'object',
       additionalProperties: false,
       properties: {
-        text: { type: 'string', description: 'Message text (supports Slack markdown: *bold*, _italic_, `code`, ```code blocks```, > quotes). AUTO-CONVERT: if this contains a GFM pipe-table and you provide NO `blocks`, the table is automatically moved into a `markdown` block (which renders columns) and this field becomes a plain-text notification fallback — the response echoes what changed under `transformed`. To opt out and control layout yourself, supply your own `blocks`. When you DO provide `blocks`, this text is prepended as a visible section block AND used as the notification/accessibility fallback. AUTO-REPAIR: a bare URL wrapped in bold as its own span (`*https://...*`) is auto-stripped to a plain URL — Slack mangles that pattern\'s link (see `transformed.bold_url_stripped`). A bare URL wrapped in bold ALONGSIDE other text (`*see https://...*`) is auto-wrapped as `*see <https://...>*` instead, since stripping would also lose the intended bold (see `transformed.bold_url_wrapped`). Prefer a bare URL or `<url|label>` yourself rather than relying on either repair.' },
+        text: { type: 'string', description: 'Message text (supports Slack markdown: *bold*, _italic_, `code`, ```code blocks```, > quotes). AUTO-CONVERT: if this contains a GFM pipe-table and you provide NO `blocks`, the table is automatically moved into a `markdown` block (which renders columns) and this field becomes a plain-text notification fallback — the response echoes what changed under `transformed`. To opt out and control layout yourself, supply your own `blocks`. When you DO provide `blocks`, this text is prepended as a visible section block AND used as the notification/accessibility fallback. AUTO-REPAIR: a bare URL wrapped in bold as its own span (`*https://...*`) is auto-stripped to a plain URL — Slack mangles that pattern\'s link (see `transformed.bold_url_stripped`). A bare URL wrapped in bold ALONGSIDE other text (`*see https://...*`) is auto-wrapped as `*see <https://...>*` instead, since stripping would also lose the intended bold (see `transformed.bold_url_wrapped`). `**bold**` outside code is auto-converted to `*bold*`, and inline code holding only a URL becomes the plain URL. Prefer `*bold*` and a bare URL or `<url|label>` yourself rather than relying on any repair.' },
         blocks: { type: 'array', description: 'Optional Block Kit blocks array (e.g. sections, actions, or a `markdown` block for tables/GFM). See https://api.slack.com/block-kit. Providing blocks OPTS OUT of table auto-convert — your blocks are sent as-is and `text` is prepended as a visible section block. Omit blocks to let a GFM table in `text` auto-convert.', items: { type: 'object' } },
         channel: { type: 'string', description: 'Channel ID (default: current channel)' },
         thread_ts: { type: ['string', 'null'], description: 'Thread timestamp (default: current thread, if available). Without session thread context, an explicit channel and omitted thread_ts posts at channel root. Use thread_ts: null for a deliberate root post even when in a thread session.' },
@@ -1363,7 +1462,7 @@ async function handleTool(name, args) {
       // opt-out/passthrough branch keeps the table warning. missing_recipient_tag
       // is an orthogonal concern and applies to both.
       const warnings = [warning, overrideWarning]
-      if (!transformed && tableWarning) warnings.push(tableWarning)
+      if (!transformed?.table_moved_to && tableWarning) warnings.push(tableWarning)
       return buildSendResponse({ ts: result.ts, transformed, warnings })
     }
 
@@ -1742,25 +1841,29 @@ async function handleTool(name, args) {
         channel_id: channel,
         thread_ts,
       }
+      let transformed = null
       if (args.initial_comment && !shouldSuppressSentinel({ text: args.initial_comment })) {
-        completeBody.initial_comment = args.initial_comment
+        const repaired = repairSlackText(args.initial_comment)
+        completeBody.initial_comment = repaired.text
+        transformed = repaired.transformed
       }
       await slackApi('files.completeUploadExternal', completeBody)
-      return { ok: true, filename }
+      return { ok: true, filename, ...(transformed && { transformed }) }
     }
 
     case 'update_message': {
       const channel = args.channel || DEFAULT_CHANNEL
       if (!channel) throw new Error('channel required')
       if (!args.ts) throw new Error('ts required')
-      const body = { channel, ts: args.ts, text: args.text }
+      const { text, transformed } = repairSlackText(args.text)
+      const body = { channel, ts: args.ts, text }
       if (args.blocks?.length) {
-        body.blocks = args.text?.trim()
-          ? [...textToSections(args.text), ...args.blocks]
+        body.blocks = text?.trim()
+          ? [...textToSections(text), ...args.blocks]
           : args.blocks
       }
       const result = await slackApi('chat.update', body)
-      return { ok: true, ts: result.ts }
+      return { ok: true, ts: result.ts, ...(transformed && { transformed }) }
     }
 
     case 'set_status': {
