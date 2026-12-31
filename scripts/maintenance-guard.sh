@@ -19,7 +19,7 @@
 # - If 24h+ since last run AND inside the window → run
 # - If 48h+ since last run AND brain is NOT idle → run regardless of time (safety fallback)
 # - If brain IS idle (last IDLE_STREAK_MIN consolidation reports promoted
-#   nothing) → skip, up to IDLE_FALLBACK_HOURS (default 7d), then force a
+#   nothing AND no new material arrived since) → skip, up to IDLE_FALLBACK_HOURS (default 7d), then force a
 #   run anyway (long-idle check-in)
 # - If <24h since last run → skip
 #
@@ -47,6 +47,12 @@
 # CONSOLIDATION_ACTIVITY_BYTES_MIN (32768). Routine log volume alone still
 # does not imply promotable content; the byte cap bounds context size.
 # A non-numeric or `0` threshold disables the idle-skip (fail-open by design).
+#
+# Forward signal: an idle report streak only skips while nothing new has
+# arrived since the newest report (consolidation-new-material.mjs): at most
+# CONSOLIDATION_IDLE_NEW_LINES_MAX (2) new non-maintenance lines in TODAY.md
+# and daily files, and no non-bookkeeping commit under memory/. Any error or
+# unknown state counts as new material.
 
 # Owner-provisioned policy applies only at the channel brain root.
 BRAIN_DIR="${1:-.}"
@@ -77,6 +83,7 @@ WINDOW_START="${CONSOLIDATION_WINDOW_START:-0}"   # hour UTC (inclusive)
 WINDOW_END="${CONSOLIDATION_WINDOW_END:-6}"       # hour UTC (exclusive)
 ACTIVITY_MEM_MIN="${CONSOLIDATION_ACTIVITY_MEM_MIN:-1}"
 ACTIVITY_BYTES_MIN="${CONSOLIDATION_ACTIVITY_BYTES_MIN:-32768}"
+IDLE_NEW_LINES_MAX="${CONSOLIDATION_IDLE_NEW_LINES_MAX:-2}"
 
 # Durable start markers and checkpoints precede cadence, idle-skip, and a report merely on disk.
 # Check across UTC midnight too: an unfinished cycle still blocks a fresh start.
@@ -279,7 +286,10 @@ ACTIVITY_NOTE=""
 if has_new_activity; then
   ACTIVITY_NOTE="; idle streak ignored: $ACTIVITY_REASON"
 elif is_idle_since_last_run; then
-  if [ "$ELAPSED_HOURS" -ge "$IDLE_FALLBACK_HOURS" ]; then
+  if ! MATERIAL_REASON=$(node "$SCRIPT_DIR/consolidation-new-material.mjs" "$BRAIN_DIR" \
+    "reports/$(basename "$LATEST_REPORT")" "$IDLE_NEW_LINES_MAX" 2>/dev/null); then
+    ACTIVITY_NOTE="; idle streak ignored: ${MATERIAL_REASON:-cannot verify new material}"
+  elif [ "$ELAPSED_HOURS" -ge "$IDLE_FALLBACK_HOURS" ]; then
     echo "consolidation_needed: true (idle but overdue — last ran ${ELAPSED_HOURS}h ago, last ${IDLE_STREAK_MIN} report(s) promoted nothing, idle fallback threshold ${IDLE_FALLBACK_HOURS}h — forcing check-in run)"
     exit 0
   else
