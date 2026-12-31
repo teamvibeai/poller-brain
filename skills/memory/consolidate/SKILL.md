@@ -335,6 +335,15 @@ Relocation keeps the marker verbatim, including Step 6 overflow moves; never ref
 
 Ages start at first detection, so a zero in the first weeks is not a health signal.
 
+#### Generalizability gate
+
+Before each promotion (facts, preferences, rules; not episodic event records) ask: **does this hold beyond the one event, person or thread it came from?** If not, do not promote: it stays in the daily or episodic tier. A person's explicit standing wish ("always", "from now on") passes without repetition, within the scope they gave.
+
+- Pass: "From now on, answer me in bullet points", said once.
+- Reject: "Make this one shorter", about a single draft.
+
+Order passing candidates, and break ties, by the cost of being wrong (blast radius if misapplied). Put one line per rejected candidate, with the reason, in the report's `decisions`: at most ten, plus one line counting the rest. Passing does not choose the destination: [Rule Placement Before Capture](../SKILL.md#rule-placement-before-capture) still applies, and its existing pointers and pending lessons stay.
+
 ### 4a. Checkpoint Commit (crash-safety)
 
 **Before Step 5**, verify that every Steps 1–4 memory mutation was submitted through `consolidation-apply.sh` and returned success. Those writes already have structural checkpoints (#458). Stop on an unresolved alarm or unsubmitted memory change. Use the scoped helper below for any pending report changes, applying **Checkpoint Rules** first.
@@ -346,6 +355,8 @@ bash "$CLAUDE_CONFIG_DIR/scripts/consolidation-commit.sh" . YYYY-MM-DD "steps 1-
 ### 5. Promote Mistakes
 
 Review `memory/core/MISTAKES.md` for entries ready to be promoted. For each entry with status `new`:
+
+First apply the [Generalizability gate](#generalizability-gate); a rejected entry stays unchanged with status `new`.
 
 1. **Determine the promotion path:**
    - Is the mistake specific to a skill/tool? → Add a pitfall to the relevant `skills/*/SKILL.md` file (create a `## Pitfalls` section if needed)
