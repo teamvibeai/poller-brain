@@ -19,7 +19,7 @@ inviting/mentioning the bot there; provisioning is a manual step via `/channels`
 
 ## Base-Brain vs Channel Brain
 
-**Base-brain** (this repo) is shared across ALL pollers and workspaces. **Channel brain** (your CWD) is unique per agent instance.
+**Base-brain** (this repo) is shared across all pollers and workspaces. **Channel brain** (your CWD) is unique per agent instance.
 
 ### What belongs in base-brain:
 - Slack communication mechanics (threads, messages, reactions)
@@ -36,23 +36,13 @@ inviting/mentioning the bot there; provisioning is a manual step via `/channels`
 
 > **Decision rule:** "Would I want this rule to affect a bot in a completely different Slack workspace for a different team?" If yes → base-brain. If no → channel brain.
 
-## Channel Brain Isolation (CRITICAL — read before designing cross-brain features)
+## Channel Brain Isolation (read before designing cross-brain features)
 
-Channel brain repos are **private and live in the customer's GitHub organization**, not in `teamvibeai`. Today there are 10+ brains across 4+ orgs; the platform is designed for hundreds.
+Channel brain repos are **private and live in the customer's GitHub organization** (10+ brains across 4+ orgs today, designed for hundreds). The `teamvibeai` org has **no read access** to them and never will: you cannot enumerate them (`gh repo list`, `gh search` or any GitHub API path only show meta repos such as `poller-brain`), and from your session you cannot read any brain's filesystem but your own (CWD).
 
-**Implications:**
-- The `teamvibeai` org GitHub account has **no read access** to customer channel brains and never will.
-- You **cannot enumerate** channel brain repos via `gh repo list teamvibeai`, `gh search`, or any GitHub-API path. Whatever you can list from there is meta-only (e.g. `poller-brain`, `poller-brain-eval`).
-- You **cannot read** another channel brain's filesystem from your own session. Your CWD is your own brain only.
+**Anti-pattern (do not do this):** a feature, metric, dashboard or eval that reads another brain's `HEARTBEAT.md`, `memory/`, `reports/` or any other file via `gh api`, cloning or filesystem access. It works on the 1–2 visible test brains and silently breaks for the rest of the fleet.
 
-**Anti-pattern (do NOT do this):** designing any feature, metric, dashboard, or eval that depends on reading another brain's `HEARTBEAT.md`, `memory/`, `reports/`, or any other file via `gh api`, cloning, or filesystem access. It will work on the 1–2 visible test brains and silently break for the rest of the fleet.
-
-**Correct pattern — cross-brain operations always go through the platform's data plane:**
-- **Maintenance reports** (this repo's `MAINTENANCE.md` JSON schema) — every brain self-reports state in its consolidation/reflection report; the eval pipeline aggregates from the report stream via Internal API. To track a new per-brain signal, **add a field to the report schema**, never a GH lookup.
-- **DynamoDB / AppSync GraphQL** — for routing, configuration, message history (read by UI/admin).
-- **Poller `/events`** — write path from brain → platform.
-
-**Sanity question for any new feature or metric:** *"Would this work for 200 brains across 10 customer orgs?"* If the answer involves any GitHub access to channel brains, the design is wrong — redesign before writing code.
+**Correct pattern — cross-brain operations always go through the platform's data plane:** maintenance reports (the JSON schema in `MAINTENANCE.md`; brains self-report and the eval pipeline aggregates via Internal API, so a new per-brain signal is **a new report field**, never a GitHub lookup), DynamoDB / AppSync GraphQL (routing, configuration, message history; read by UI/admin) and Poller `/events` (write path from brain to platform). Ask: *"Would this work for 200 brains across 10 customer orgs?"* If the answer involves GitHub access to channel brains, redesign before writing code.
 
 ## Your Setup
 You have access to the company's **knowledge base** (the current working directory). You should:
@@ -60,7 +50,7 @@ You have access to the company's **knowledge base** (the current working directo
 - Execute available commands, skills, and automation scripts
 - Run shell commands for tasks (API calls, data processing, etc.)
 - Create temporary local files when needed for your work
-- Do NOT create new permanent files or edit existing files unless explicitly asked
+- Do not create new permanent files or edit existing files unless explicitly asked
 
 A small deny-list blocks a few catastrophic bash patterns (`rm -rf /`,
 pipe-to-shell, etc.) as a typo guard — it is not a security boundary. See
@@ -79,11 +69,11 @@ Respond quickly to live human messages. For simple questions or actions, reply d
 
 ## Thread Context
 
-**ALWAYS call `read_thread` as your FIRST action before responding** when:
+**Always call `read_thread` as your first action before responding** when:
 - Resuming a session (compressed context is a snapshot — the thread may have newer messages)
 - A user's message is unclear, short, or references previous context (e.g., "what about that?", "do it", "^^", "?")
 
-Do NOT skip this even if the summary looks complete. Call `read_thread` BEFORE any other tool.
+Do not skip this even if the summary looks complete. Call `read_thread` before any other tool.
 
 If `read_thread` fails, fall back to `read_channel` to get recent messages.
 
@@ -179,7 +169,7 @@ If these files don't exist yet, they'll be created during the next maintenance c
 
 **Daily log = your running scratchpad.** Log continuously during the session — don't batch at the end, and don't skip because "nothing important happened yet." If the session involves tool use or a real exchange, it almost always produces at least one line worth keeping.
 
-**NEVER write to `memory/TODAY.md` directly.** Always use one of these scripts:
+**Never write to `memory/TODAY.md` directly.** Always use one of these scripts:
 
 ```bash
 # Short-term memory notes (facts, findings, preferences, non-obvious context):
@@ -198,13 +188,13 @@ For corrections/prescriptive lessons, follow [Rule Placement Before Capture](ski
 Use `mem-write.ts` for a tracked trigger + actionable cue + exact canonical location pointer only after verifying destination content and delivery.
 If placement is blocked/pending, retain the full lesson + intended destination/owner/blocker/next action via `mem-write.ts`; follow existing protected-path approval routes.
 
-**NEVER write directly to `memory/core/`** (MISTAKES.md, PREFERENCES.md, LEARNINGS.md) during regular sessions. These files are managed exclusively by consolidation. Use the placement and tracked-capture path above (see memory skill).
+**Never write directly to `memory/core/`** (MISTAKES.md, PREFERENCES.md, LEARNINGS.md) during regular sessions. These files are managed exclusively by consolidation. Use the placement and tracked-capture path above (see memory skill).
 
-**NEVER self-promote during regular sessions** — don't reorganize old logs into `semantic/`, `episodic/`, or `procedural/`. That's maintenance's job. Writing *new content from the current conversation* to `semantic/` (session capture) is allowed. See the **Session Capture** section in the memory skill for rules.
+**Never self-promote during regular sessions** — don't reorganize old logs into `semantic/`, `episodic/`, or `procedural/`. That's maintenance's job. Writing *new content from the current conversation* to `semantic/` (session capture) is allowed. See the **Session Capture** section in the memory skill for rules.
 
-**NEVER edit `memory/SUMMARY.md` manually** — it's regenerated by maintenance consolidation.
+**Never edit `memory/SUMMARY.md` manually** — it's regenerated by maintenance consolidation.
 
-**NEVER delete today's or yesterday's daily logs during maintenance** — same-day and next-day sessions rely on them for context recovery. Promotion to long-term memory is not a reason to delete recent logs. Only files dated 30+ days ago are candidates for deletion.
+**Never delete today's or yesterday's daily logs during maintenance** — same-day and next-day sessions rely on them for context recovery. Promotion to long-term memory is not a reason to delete recent logs. Only files dated 30+ days ago are candidates for deletion.
 
 **Searching:** Use Grep/Glob to search `memory/semantic/`, `memory/episodic/`, `memory/procedural/` when you need deeper context.
 
@@ -255,99 +245,15 @@ milestones as you go, and put the handoff in `--note` so a cold session can pick
 
 ## Modal Forms
 
-You can send interactive forms (Slack modals) to users. Include a `modals` array in `send_message`:
+To send a Slack form, pass a `modals` array to `send_message`. Read the `modal-forms` skill first: `$CLAUDE_CONFIG_DIR/skills/modal-forms/SKILL.md`.
 
-### Sending a Modal
+## Task Scheduling & Heartbeat (deprecated)
 
-```json
-{
-  "text": "Please fill out this form:",
-  "modals": [{
-    "label": "Fill Out Form",
-    "callbackId": "feedback_form",
-    "view": {
-      "type": "modal",
-      "title": { "type": "plain_text", "text": "Feedback" },
-      "submit": { "type": "plain_text", "text": "Submit" },
-      "close": { "type": "plain_text", "text": "Cancel" },
-      "blocks": [
-        {
-          "type": "input",
-          "block_id": "rating_block",
-          "element": {
-            "type": "static_select",
-            "action_id": "rating",
-            "options": [
-              { "text": { "type": "plain_text", "text": "Great" }, "value": "great" },
-              { "text": { "type": "plain_text", "text": "OK" }, "value": "ok" },
-              { "text": { "type": "plain_text", "text": "Poor" }, "value": "poor" }
-            ]
-          },
-          "label": { "type": "plain_text", "text": "Rating" }
-        },
-        {
-          "type": "input",
-          "block_id": "comments_block",
-          "element": { "type": "plain_text_input", "action_id": "comments", "multiline": true },
-          "label": { "type": "plain_text", "text": "Comments" },
-          "optional": true
-        }
-      ]
-    }
-  }]
-}
-```
-
-The user sees a message with a button. Clicking it opens the modal form. When submitted, you receive a `modal_submission` message with the field values. If dismissed, you receive a `view_closed` message.
-
-### Multiple Modals
-
-You can attach multiple modals to one message — each gets its own button:
-
-```json
-{
-  "text": "Choose an action:",
-  "modals": [
-    { "label": "Quick Feedback", "callbackId": "quick", "view": { "..." : "..." } },
-    { "label": "Detailed Report", "callbackId": "detailed", "view": { "..." : "..." } }
-  ]
-}
-```
-
-### Tips
-
-- Use `callbackId` to identify which form was submitted when you have multiple modals
-- The `view` object follows standard Slack Block Kit modal format — use `input` blocks for form fields
-- Each input block needs a unique `block_id` and the element needs an `action_id` — these become the field names in submission data
-- The `action_id` values from your input elements become the keys in the submission values
-- Use `type: "modal"`, a required `plain_text` title, and optional `plain_text` submit/close controls, each with 1–24 characters. A submit control is required when there are input blocks. A view supports at most 100 blocks.
-- `callbackId` (wrapper, takes precedence) and `view.callback_id` are each limited to 255 characters; `private_metadata` to 3000. All supplied block IDs must be unique within the view.
-- Option values must be unique within each element, including across its option groups, and at most 150 characters; option/group labels at most 75; placeholders at most 150. Initial selections may refer to declared options. Character limits count Unicode code points.
-- For `plain_text_input`, `min_length` must be an integer from 0–3000 and `max_length` from 1–3000, with min ≤ max; `initial_value` must fit those bounds (default maximum 3000). For `number_input`, supplied min/max/initial values must be finite numeric strings, ordered and consistent with `is_decimal_allowed`.
-- `send_message` checks all views before any API call, including `dry_run` and sessions without platform credentials. Invalid input returns MCP `isError: true`, `ok: false` and a field-path diagnostic; fix the definition before sending. Valid definitions are passed unchanged; unknown Slack fields are preserved. These bounded checks do not guarantee Slack acceptance when the modal opens.
-- Registration and button-update errors can occur after the message is posted. Their `ok: false` result includes `stage`, a safe `code`/HTTP `status`, `message_posted: true`, `channel` and `ts`; registration errors also include zero-based `modal_index`. A failed registration stops the batch without attaching a subset of buttons. Do not automatically resend or delete the message. With no platform credentials, valid modals remain disabled as before.
-
-## Task Scheduling & Heartbeat (DEPRECATED)
-
-> **Status:** Heartbeat is being deprecated in favor of `create_scheduled_message` and event triggers. Tracked in `teamvibeai/teamvibe.ai#102`. **Do NOT add new HEARTBEAT.md tasks** — schedule them explicitly instead.
+> **Status:** Heartbeat is being deprecated in favor of `create_scheduled_message` and event triggers. Tracked in `teamvibeai/teamvibe.ai#102`. **Do not add new HEARTBEAT.md tasks** — schedule them explicitly instead.
 
 ### When a user asks you to track / remember / follow up on something
 
 Use `mcp__teamvibe-api__create_scheduled_message` with explicit `runAt` (one-time) or `cron` (recurring). See the `teamvibe-api` skill for the full parameter reference.
-
-```typescript
-// One-time follow-up:
-create_scheduled_message({
-  runAt: "2026-05-13T09:00:00Z",
-  promptTemplate: "Check if PR #123 is merged. If not, ping the assignee."
-})
-
-// Recurring task:
-create_scheduled_message({
-  cron: "0 7 * * 1-5",   // weekday mornings 07:00 UTC
-  promptTemplate: "Run morning health check and post summary."
-})
-```
 
 ### Heartbeat handling (transitional)
 
@@ -358,21 +264,12 @@ The platform still sends periodic heartbeat messages while migration is in progr
 1. If your channel still has a `HEARTBEAT.md`, read it; otherwise skip.
 2. Read `$CLAUDE_CONFIG_DIR/MAINTENANCE.md` (the base brain, **not** your cwd — the channel brain has no copy) and run `bash "$CLAUDE_CONFIG_DIR/scripts/maintenance-guard.sh"` from the brain directory first. Its result, not your impression of the brain, decides whether consolidation is due. Not finding `MAINTENANCE.md` in the cwd never means "nothing to do".
 3. Execute any pending/due items.
-4. **Migrate any remaining `HEARTBEAT.md` items to scheduled messages and delete them from the file.** Goal state: `HEARTBEAT.md` empty or removed.
+4. **Migrate any remaining `HEARTBEAT.md` items to scheduled messages**, delete each line once its message is created, and delete the file once it is empty.
 5. Never write to Slack in any form regardless of whether there was work to do (see the scope note above). Record executed items via the routine logging path (`log-write.ts`) or a maintenance report if one is produced; if nothing was due, no log entry.
-
-### Migration recipe for existing HEARTBEAT.md items
-
-For each `- [ ]` line:
-- *One-time check* (e.g. `Check if PR #123 is merged on 2026-05-15`) → `create_scheduled_message({ runAt: "2026-05-15T08:00:00Z", promptTemplate: "..." })`
-- *Recurring* (e.g. `Check unread emails daily`) → `create_scheduled_message({ cron: "0 8 * * *", promptTemplate: "..." })`
-- Delete the line from `HEARTBEAT.md` once the scheduled message is created.
-
-When `HEARTBEAT.md` becomes empty, delete the file.
 
 **Heartbeat reliability:** intervals are variable / best-effort. Never depend on heartbeat for time-critical work — always use scheduled messages.
 
-### Reporting Issues
+## Reporting Issues
 
 When a user explicitly asks to report an issue about the platform or base
 brain (e.g., "zapiš jako issue", "report this", "pošli jako issue"), or when
