@@ -520,6 +520,7 @@ for (const hasMarker of [true, false]) {
     commit(`chore: consolidate memory checkpoint (${cycleDate}) — steps 10-12`)
     commit(`chore: consolidate memory + reflection (${cycleDate})`)
 
+    if (hasMarker) halfApplied(dir)
     const inspection = state(dir)
     const result = guard(dir)
     assert.equal(inspection.status, 1, inspection.stdout)
@@ -720,6 +721,7 @@ test('documented mutation command commits before returning and keeps maintenance
   assert.equal(git('status', '--porcelain'), '')
   assert.deepEqual(readFileSync(markerPath(dir)), record)
   assert.equal(marker(dir, 'clear').status, 2)
+  halfApplied(dir)
   assert.match(guard(dir).stdout, /unfinished consolidation cycle/)
 })
 
@@ -830,6 +832,12 @@ function marker(dir, action, date, overrides = {}) {
   })
 }
 const markerStart = (dir, date) => marker(dir, 'start', date)
+// A half-applied memory change makes a crashed cycle ineligible for automatic
+// recovery (#606), so these cases keep exercising the refusal path.
+function halfApplied(dir) {
+  mkdirSync(join(dir, 'memory'), { recursive: true })
+  writeFileSync(join(dir, 'memory', 'half-applied.md'), 'uncommitted\n')
+}
 const markerPath = dir => join(dir, '.git', 'consolidation-start')
 
 for (const kind of ['malformed', 'unfinished']) {
@@ -839,7 +847,10 @@ for (const kind of ['malformed', 'unfinished']) {
     if (kind === 'unfinished') assert.equal(markerStart(dir).status, 0)
     const broken = kind === 'unfinished' ? readFileSync(path) : Buffer.from('v1 interrupted\0\n')
     writeFileSync(path, broken)
-    if (kind === 'unfinished') assert.notEqual(guard(dir).status, 0)
+    if (kind === 'unfinished') {
+      halfApplied(dir)
+      assert.notEqual(guard(dir).status, 0)
+    }
     const capture = join(dir, '.git', 'marker-inspect.txt')
     const notes = join(dir, '.git', 'marker-review.txt')
     writeFileSync(capture, marker(dir, 'inspect').stdout)
@@ -902,6 +913,7 @@ for (const version of ['v1', 'v2']) {
     // Continue to recognize existing v2 records, without using their metadata.
     if (version === 'v2') writeFileSync(markerPath(dir), `v2 ${dateAgo(0)} ${git('rev-parse', 'HEAD')} prior-session 123 prior-host 1\n`)
     const before = readFileSync(markerPath(dir))
+    halfApplied(dir)
     const results = [state(dir), guard(dir), ...await Promise.all([asyncGuard(dir), asyncGuard(dir)])]
     for (const result of results) {
       assert.notEqual(result.status, 0, result.stdout)
@@ -988,6 +1000,7 @@ for (const daysAgo of [0, 1]) {
     commit(`chore: consolidate memory (${cycleDate})`)
     assert.match(state(dir).stdout, /consolidation_state: complete/)
     assert.equal(markerStart(dir, cycleDate).status, 0)
+    halfApplied(dir)
     const result = guard(dir)
     assert.notEqual(result.status, 0, result.stdout)
     assert.match(result.stdout, new RegExp(`${cycleDate}.*unfinished consolidation cycle.*consolidation-marker.sh repair`))
@@ -1069,6 +1082,7 @@ for (const missing of ['md', 'json']) {
     git('add', '--', 'reports', 'memory')
     commit(`chore: consolidate memory (${dateAgo(0)})`)
     assert.equal(marker(dir, 'clear').status, 2)
+    halfApplied(dir)
     assert.match(guard(dir).stdout, /unfinished consolidation cycle.*consolidation-marker.sh repair/)
   })
 }
@@ -1080,6 +1094,7 @@ test('final pair without intermediate checkpoints verifies marker completion, bu
   git('add', '--', 'reports', 'memory')
   commit(`chore: consolidate memory (${dateAgo(0)})`)
   assert.equal(guard(dir).status, 1)
+  halfApplied(dir)
   writeFileSync(join(dir, 'reports', `${dateAgo(0)}-memory-consolidation.md`), 'unfinished revision\n')
   assert.equal(marker(dir, 'clear').status, 2)
   assert.match(guard(dir).stdout, /unfinished consolidation cycle.*consolidation-marker.sh repair/)
@@ -1117,6 +1132,7 @@ test('linked worktrees have independent durable markers', t => {
   assert.equal(markerStart(linked).status, 0)
   assert.equal(marker(linked, 'inspect').status, 1)
   assert.equal(marker(dir, 'inspect').status, 0)
+  halfApplied(linked)
   assert.match(guard(linked).stdout, /unfinished consolidation cycle.*consolidation-marker.sh repair/)
 })
 

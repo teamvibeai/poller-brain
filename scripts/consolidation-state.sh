@@ -54,13 +54,21 @@ if [ "$MARKER_STATUS" -eq 1 ]; then
 elif [ "$MARKER_STATUS" -ne 0 ]; then
   unknown "$MARKER_OUTPUT; do not start a fresh cycle"
 fi
+# Without a marker, an automatic recovery commit closes all earlier checkpoints.
+RECOVERED=""
+if [ "$MARKER_STATUS" -eq 0 ]; then
+  RECOVERIES=$(git -C "$BRAIN_DIR" log --format='%H %s' --extended-regexp \
+    --grep='^chore: consolidate memory recovery \(' HEAD 2>/dev/null) || unknown "cannot read recovery history"
+  RECOVERED=$(printf '%s\n' "$RECOVERIES" | sed -nE '/^[0-9a-f]+ chore: consolidate memory recovery \([0-9-]+\) from [0-9a-f]+$/{s/ .*//;p;q;}')
+  [ -z "$RECOVERED" ] || HISTORY_RANGE="$RECOVERED..HEAD"
+fi
 # git --grep also searches commit bodies; filter subjects before selecting.
 if ! CANDIDATES=$(git -C "$BRAIN_DIR" log --format='%H %s' --extended-regexp \
   --grep='^chore: consolidate memory checkpoint \([0-9]{4}-[0-9]{2}-[0-9]{2}\)' "$HISTORY_RANGE" 2>/dev/null); then
   unknown "cannot read checkpoint history"
 fi
 CHECKPOINT=$(printf '%s\n' "$CANDIDATES" | sed -nE '/^[0-9a-f]+ chore: consolidate memory checkpoint \([0-9]{4}-[0-9]{2}-[0-9]{2}\)/{p;q;}') || unknown "cannot parse checkpoint history"
-if [ -z "$CHECKPOINT" ] && [ "$MARKER_STATUS" -eq 0 ]; then
+if [ -z "$CHECKPOINT" ] && [ "$MARKER_STATUS" -eq 0 ] && [ -z "$RECOVERED" ]; then
   SHALLOW=$(git -C "$BRAIN_DIR" rev-parse --is-shallow-repository 2>/dev/null) || unknown "cannot determine history depth"
   if [ "$SHALLOW" = true ]; then
     unknown "shallow history without a visible checkpoint"
