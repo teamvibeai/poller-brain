@@ -4,7 +4,7 @@
 export const expectedEncoding = {
   'assistant.threads.setStatus': 'json',
   'auth.test': 'json',
-  'bookmarks.list': 'json',
+  'bookmarks.list': 'form', // default transport; no JSON exception/live probe required
   'chat.delete': 'form', // default transport; no JSON exception/live probe required
   'chat.getPermalink': 'form',
   'chat.postMessage': 'json',

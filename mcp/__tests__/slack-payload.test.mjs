@@ -206,8 +206,8 @@ const TABLE = '| úkol | stav |\n|---|---|\n| deploy | ✅ |'
 // live probe (2026-08-19) additionally caught pins.list failing the same way as
 // chat.getPermalink; the pre-fix test suite passed 169/169 while pins.list was broken,
 // because the old asserts only named the ticket's one method instead of every call site.
-// The independent expectation table records the 9 confirmed-safe methods on
-// the JSON branch (poller-brain#348).
+// The independent expectation table records the 8 methods on the JSON branch
+// (poller-brain#348).
 // users.info moved to the form branch in poller-brain#349 (live-confirmed to reject JSON
 // bodies with user_not_found).
 {

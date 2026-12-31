@@ -76,8 +76,8 @@ function textToSections(text, maxLen = 2900) {
 
 // Slack's Web API has no clean read/write rule for which content-type a method
 // accepts — some read methods reject JSON outright (chat.getPermalink, pins.list),
-// others don't (bookmarks.list), and some write methods reject JSON too
-// (conversations.setTopic/setPurpose, files.*). Form-encoding is the safer default:
+// and some write methods reject it too (conversations.setTopic/setPurpose,
+// files.*). Form-encoding is the safer default:
 // per Slack's own docs (docs.slack.dev/apis/web-api), arguments are passed "as GET
 // querystring parameters, POST parameters presented as application/x-www-form-urlencoded,
 // or a mix" — form is the documented universal transport, while JSON is only "Most
@@ -93,7 +93,6 @@ const JSON_SAFE_METHODS = new Set([
   'reactions.remove',
   'pins.add',
   'pins.remove', // pins.add/pins.remove live-probed 2026-08-19 (poller-brain#315, DevGuru): both content types return message_not_found on a bogus timestamp (not invalid_arguments), confirming JSON parses
-  'bookmarks.list',
   'assistant.threads.setStatus',
 ])
 function needsFormEncoding(method) {
