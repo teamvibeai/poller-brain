@@ -1055,6 +1055,37 @@ for (const [label, after, count] of [['in the tail', 0, 1], ['behind the tail', 
   has(`${label}: final result comes last`, drops.at(-1), 'has finished with exit code 0')
 }
 
+console.log('--notify-on match already in the shown output is not repeated, whatever its context (#405)')
+{
+  // [label, numbered lines after the match, check interval, drops]. 100 lines keep the match
+  // inside the last 1500 bytes while its earlier context is not; 160 push just the match out.
+  for (const [label, after, interval, count] of [
+    ['exit, match in the tail', 100, '20000', 1],
+    ['running, match in the latest output', 100, '50', 2],
+    ['exit, match just behind the tail', 160, '20000', 2],
+    ['running, match just behind the latest output', 160, '50', 2],
+  ]) {
+    const script = 'const lines = (p, n) => Array.from({ length: n }, (_, i) => p + "-" + String(i).padStart(4, "0") + "\\n").join("");' +
+      `process.stdout.write(lines("before", 200) + "AUTH-" + "URL-mid\\n" + lines("after", ${after}));` +
+      (interval === '50' ? 'setTimeout(() => {}, 1500)' : '')
+    launch(['--name', 'unit-context', '--ttl', '30', '--notify-on', 'AUTH-URL', '--', process.execPath, '-e', script],
+      { BG_TASK_CHECK_INTERVAL_MS: interval })
+    const dir = latestDir()
+    await waitDone(dir)
+    const drops = dropTexts(dir)
+    eq(`${label}: drop count`, drops.length, count)
+    // After a running checkpoint the final result repeats the log tail by design.
+    const shown = interval === '50' ? drops[0] : drops.join('\n')
+    eq(`${label}: match delivered once`, shown.split('AUTH-URL-mid').length - 1, 1)
+    const first = drops[0].match(/(before|after)-\d{4}/g) ?? []
+    eq(`${label}: no line twice in one message`, first.length - new Set(first).size, 0)
+    if (interval !== '50' && count === 2) {
+      eq(`${label}: excerpt stops where the final tail starts`,
+        first.filter((line) => drops[1].includes(line)).join(), '')
+    }
+  }
+}
+
 console.log('--quiet-checkpoints suppresses the quiet/ceiling triggers entirely (poller-brain#403)')
 {
   // Same shape as the ceiling test above (BG_TASK_MAX_FLUSH_SEC well inside the runtime),

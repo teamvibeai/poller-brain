@@ -141,7 +141,7 @@ export function deltaOf(path, fromOffset, cap = TAIL_BYTES, end = Infinity) {
     const buf = Buffer.alloc(size - start)
     fd = openSync(path, 'r')
     readSync(fd, buf, 0, buf.length, start)
-    return { text: buf.toString('utf8'), truncated: start > fromOffset, size }
+    return { text: buf.toString('utf8'), truncated: start > fromOffset, size, start }
   } catch {
     return { text: '', truncated: false, size: fromOffset }
   } finally {
@@ -173,7 +173,11 @@ function excerptRange(text, start, end) {
 // checkpoints have flushed (#405). Text is decoded as one UTF-8 stream, so a character
 // split between two reads stays whole, and the last `overlapChars` characters are kept so a
 // match across a read boundary is still found. A match longer than the overlap that spans
-// reads may be missed. Positions are counted in decoded characters, never bytes.
+// reads may be missed. The scanner counts its own positions in decoded characters.
+//
+// Each excerpt also gets a span of byte positions in the log: where its text starts (`from`)
+// and where the match that produced it starts and ends (`at`, `end`). Invalid UTF-8 can only
+// make these too small, so a match may then be repeated but is never taken as already shown.
 //
 // scan(found) reads at most `maxBytes` of new output and adds excerpts of new matches to
 // `found`; the rest is left for the next call. When they exceed the budget, the first and
@@ -189,8 +193,10 @@ export function createNotifyScanner(path, pattern, {
   let base = 0          // character position of carry[0] in the whole output
   let reportedEnd = -1  // character position where the last reported match ended
 
-  const search = (text, found) => {
+  // `endByte` is the log position just past the last character of `text`.
+  const search = (text, endByte, found) => {
     const window = carry + text
+    const byteAt = (i) => endByte - Buffer.byteLength(window.slice(i))
     let shownTo = 0
     re.lastIndex = Math.max(0, reportedEnd - base)
     for (let m = re.exec(window); m; m = re.exec(window)) {
@@ -202,9 +208,12 @@ export function createNotifyScanner(path, pattern, {
       if (end <= shownTo) continue // already inside the previous excerpt
       const [from, to] = excerptRange(window, m.index, end)
       shownTo = to
-      found.excerpts.push(sliceChars(window, from, to).trim())
+      const excerpt = sliceChars(window, from, to).trimStart()
+      found.excerpts.push(excerpt.trimEnd())
+      found.spans.push({ from: byteAt(window.indexOf(excerpt, from)), at: byteAt(m.index), end: byteAt(end) })
       while (found.excerpts.length > 2 && found.excerpts.join('').length > EXCERPTS_TOTAL_CHARS) {
         found.excerpts.splice(-2, 1)
+        found.spans.splice(-2, 1)
         found.omitted = true
       }
     }
@@ -219,7 +228,7 @@ export function createNotifyScanner(path, pattern, {
 
   return {
     get offset() { return offset },
-    scan(found = { excerpts: [], omitted: false }) {
+    scan(found = noMatches()) {
       let fd
       try {
         const size = statSync(path).size
@@ -233,7 +242,10 @@ export function createNotifyScanner(path, pattern, {
           // With more output waiting, stop at a line end so $ cannot match mid-line.
           if (offset + n < size) n = buf.lastIndexOf(0x0a, n - 1) + 1 || n
           offset += n
-          search(decoder.write(buf.subarray(0, n)), found)
+          const text = decoder.write(buf.subarray(0, n))
+          // The decoder holds back the bytes of a character this read only started.
+          const held = decoder.lastNeed ? decoder.lastTotal - decoder.lastNeed : 0
+          search(text, offset - held, found)
         }
       } catch { /* retried at the next check */ } finally {
         if (fd !== undefined) try { closeSync(fd) } catch { /* ignore */ }
@@ -243,9 +255,19 @@ export function createNotifyScanner(path, pattern, {
   }
 }
 
-// Excerpts that `shown` does not already contain, as one block; '' when it has them all.
-function unseenMatches(found, shown) {
-  const missing = found.excerpts.filter((e) => !shown.includes(e))
+const noMatches = () => ({ excerpts: [], spans: [], omitted: false })
+
+// Excerpts of matches that start before `shownFrom`, the log position where the output sent
+// along with them begins, as one block; '' when that output has every match. Each excerpt is
+// cut where that output starts (but not inside its match), so nothing is printed twice.
+function unseenMatches(found, shownFrom) {
+  const missing = found.excerpts.flatMap((excerpt, i) => {
+    const { from, at, end } = found.spans[i]
+    if (at >= shownFrom) return []
+    const keep = Math.max(shownFrom, end) - from
+    if (keep >= Buffer.byteLength(excerpt)) return [excerpt]
+    return [new StringDecoder('utf8').write(Buffer.from(excerpt).subarray(0, keep)).trimEnd()]
+  })
   if (!missing.length) return ''
   const omitted = found.omitted ? '\n[further matches omitted — see output.log]' : ''
   return `[--notify-on match]\n${missing.join('\n[...]\n')}${omitted}`
@@ -580,8 +602,8 @@ async function main() {
   const flush = (found) => {
     // With --notify-on, never flush past what has been scanned: a match delivered by a
     // periodic checkpoint first would be reported again when the scan reaches it.
-    const { text, truncated, size } = deltaOf(logPath, lastFlushOffset, TAIL_BYTES, scanner?.offset)
-    const matches = found ? unseenMatches(found, text) : ''
+    const { text, truncated, size, start } = deltaOf(logPath, lastFlushOffset, TAIL_BYTES, scanner?.offset)
+    const matches = found ? unseenMatches(found, text ? start : Infinity) : ''
     if (!text && !matches) return // nothing new since the last checkpoint — never wake for silence
     const chunk = matches && text ? `${matches}\n[latest output]\n${text}` : matches || text
     sendCheckpoint({ chunk, truncated, matched: !!matches })
@@ -723,13 +745,13 @@ async function main() {
     // Scan what is left. Bounded by the size now, in case an escaped descendant still writes.
     let end = 0
     try { end = statSync(logPath).size } catch { /* nothing to scan */ }
-    const found = { excerpts: [], omitted: false }
+    const found = noMatches()
     for (let last = -1; scanner.offset < end && scanner.offset > last;) {
       last = scanner.offset
       scanner.scan(found)
     }
     // Matches the final result's tail already carries need no checkpoint of their own.
-    const chunk = unseenMatches(found, tailOf(logPath))
+    const chunk = unseenMatches(found, Math.max(0, end - TAIL_BYTES))
     if (chunk) sendCheckpoint({ chunk, truncated: false, ended: true })
   }
 
