@@ -327,6 +327,14 @@ Prepare the destination content below, then submit it through `consolidation-app
 | Lessons | `memory/core/LEARNINGS.md` |
 | Mistakes | `memory/core/MISTAKES.md` |
 
+#### Blocked-item markers
+
+An item known to be blocked gets `(blocked since YYYY-MM-DD)` in its `memory/episodic/` source text, on the same line as a short description of the item. Write it when the item is first known to be blocked; if a daily log already carries the marker, keep that date. An already blocked item without a marker gets today's UTC date when it is first recognised — never a guessed earlier date. Add no marker from wording alone when you do not know the item is blocked.
+
+Relocation keeps the marker verbatim, including Step 6 overflow moves; never refresh the date or add a second marker for the same item. Once the blocker is actually resolved, delete only the marker (from every copy) and keep the item; age alone never removes a marker or an item. Submit marker edits with the other `step 4` mutations.
+
+Ages start at first detection, so a zero in the first weeks is not a health signal.
+
 ### 4a. Checkpoint Commit (crash-safety)
 
 **Before Step 5**, verify that every Steps 1–4 memory mutation was submitted through `consolidation-apply.sh` and returned success. Those writes already have structural checkpoints (#458). Stop on an unresolved alarm or unsubmitted memory change. Use the scoped helper below for any pending report changes, applying **Checkpoint Rules** first.
@@ -993,6 +1001,8 @@ cannot be confirmed. Do not automatically resolve rescue refs.
 ### 12. Produce Report
 
 **Versioned completion invariant:** Include top-level `"consolidationHistory": {"version": 1, "cycleDate": "YYYY-MM-DD", "startingHead": "START_HEAD"}` in the JSON report, using the durable marker's original UTC date and full starting HEAD. This metadata opts new reports into required committed-history verification; it is not proof by itself. Legacy committed reports without this field remain recognized without backfill. New report-checkpoint/final helper calls require v1 metadata and the valid append, even on zero-promotion runs.
+
+**Blocked items:** From the brain root, after all tier mutations, run `node "$CLAUDE_CONFIG_DIR/skills/memory/scripts/mem-blocked-items.mjs" .` and copy the `BLOCKED_ITEMS_JSON` array into the JSON report's optional `blockedItems` field. If `BLOCKED_ITEMS_COUNTS_JSON` shows `total` above 10 or `skipped` above 0, state both counts in the markdown report. If the script fails, omit the field (never write `[]`) and note the error in `observations`.
 
 **Required top-level field — `operationType` (set FIRST, verify before commit):** The JSON report MUST contain `"operationType": "consolidation"` as a top-level field (NOT inside `selfAssessment`). This is the *single hard-required* field: the poller **permanently deletes** any report missing it — no retry, and the run never reaches the eval pipeline. After writing the JSON, grep the file for `"operationType"` and confirm (a) the value is exactly `consolidation` and (b) the match is a *top-level* key — same indentation as `"filesChanged"`/`"selfAssessment"`, not nested inside `selfAssessment` (a nested match still gets the report deleted). If absent or nested, fix it before committing.
 
