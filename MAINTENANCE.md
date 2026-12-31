@@ -315,7 +315,7 @@ Only verified `consolidation_state: complete` supports completion citations. Nev
 Heartbeat is deprecated (`teamvibeai/teamvibe.ai#102`). During every consolidation, agents MUST sweep `HEARTBEAT.md` if it exists in the channel brain:
 
 1. Read `HEARTBEAT.md`. For each unchecked `- [ ]` task:
-   - Convert to a `create_scheduled_message` call (`runAt` for one-time, `cron` for recurring) — see CLAUDE.md "Migration recipe" section.
+   - Convert to a `create_scheduled_message` call (`runAt` for one-time, `cron` for recurring) — see CLAUDE.md "Heartbeat handling" section.
    - Delete the migrated line from `HEARTBEAT.md`.
 2. Remove all completed `- [x]` lines.
 3. If the file is now empty (or contains only headings/comments), delete it.
