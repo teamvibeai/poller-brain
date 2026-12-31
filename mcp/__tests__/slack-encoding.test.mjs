@@ -2,7 +2,7 @@
 // Locks the design decision: form-encoding is the default, JSON is a NAMED
 // EXCEPTION granted per-method only once confirmed safe (never inferred from a
 // namespace or verb — see the code comment above JSON_SAFE_METHODS). Covers the
-// 9 confirmed-safe methods currently on the JSON branch, plus two cases that
+// 8 methods currently on the JSON branch (their exact set is pinned), plus two cases that
 // guard against silently reintroducing a prefix/namespace rule: an unknown
 // method inside an otherwise JSON-safe namespace, and a known-risky read/list
 // method inside a namespace that has an unrelated JSON-safe sibling. users.info
@@ -19,9 +19,9 @@ import { expectedEncoding } from './slack-encoding-expectations.mjs'
 const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'slack.mjs'), 'utf8')
 const prelude = src.split('// --- stdio transport ---')[0]
   .replace(/'\.\/lib\/([^']+)'/g, (_, file) => JSON.stringify(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), '..', 'lib', file)).href))
-const exports = '\nexport { needsFormEncoding, encodeFormBody }\n'
+const exports = '\nexport { needsFormEncoding, encodeFormBody, JSON_SAFE_METHODS }\n'
 const mod = await import('data:text/javascript,' + encodeURIComponent(prelude + exports))
-const { needsFormEncoding, encodeFormBody } = mod
+const { needsFormEncoding, encodeFormBody, JSON_SAFE_METHODS } = mod
 const slackMethods = [...new Set([...src.matchAll(/slackApi\('([\w.]+)'/g)].map((m) => m[1]))]
 
 let pass = 0, fail = 0
@@ -43,6 +43,22 @@ const ok = (n, c) => { if (c) { pass++; console.log('  ✓', n) } else { fail++;
 // 3) reactions.list (read/list method, sibling of the confirmed-safe reactions.add/remove) → form
 {
   ok('3 reactions.list → form', needsFormEncoding('reactions.list') === true)
+}
+
+// 4) exact content of JSON_SAFE_METHODS — adding a method must be a deliberate
+// change here too, made only after a live probe (see the comment above the set).
+{
+  const pinned = [
+    'assistant.threads.setStatus',
+    'auth.test',
+    'chat.postMessage',
+    'chat.update',
+    'pins.add',
+    'pins.remove',
+    'reactions.add',
+    'reactions.remove',
+  ]
+  ok('4 JSON_SAFE_METHODS content is pinned', JSON.stringify([...JSON_SAFE_METHODS].sort()) === JSON.stringify(pinned))
 }
 
 // 5) encodeFormBody drops undefined/null values instead of serializing the literal string
