@@ -509,6 +509,27 @@ console.log('createNotifyScanner — every byte once, whatever the read boundari
   const many = all(createNotifyScanner(f, 'NEEDLE \\w+', { chunkBytes: 100 }))
   eq('several matches in one check come back together', many.length, 2)
 
+  // Lines about one context length apart: the second excerpt must not repeat the first match.
+  const spaced = (gap) => `NEEDLE one\n${'filler\n'.repeat(Math.floor(gap / 7))}${'z'.repeat(gap % 7)}\nNEEDLE two\n`
+  const count = (excerpts, text) => excerpts.join('\n').split(text).length - 1
+  const repeated = []
+  for (let gap = 440; gap <= 1040; gap++) {
+    writeFileSync(f, spaced(gap))
+    const found = all(createNotifyScanner(f, 'NEEDLE \\w+'))
+    if (count(found, 'NEEDLE one') !== 1 || count(found, 'NEEDLE two') !== 1) repeated.push(gap)
+  }
+  eq('nearby matches are each shown once', repeated.join(), '')
+
+  const full = spaced(440)
+  writeFileSync(f, full.slice(0, full.indexOf('NEEDLE two')))
+  const twice = createNotifyScanner(f, 'NEEDLE \\w+')
+  const first = all(twice)
+  writeFileSync(f, full)
+  const second = all(twice)
+  eq('a later check does not repeat the earlier match', count([...first, ...second], 'NEEDLE one'), 1)
+  eq('and still reports the new one', count(second, 'NEEDLE two'), 1)
+
+  writeFileSync(f, `NEEDLE one\n${'filler\n'.repeat(1000)}NEEDLE two\n`)
   const capped = createNotifyScanner(f, 'NEEDLE two', { chunkBytes: 100, maxBytes: 1000 })
   eq('one check stops at the byte cap', all(capped).length, 0)
   ok('offset within the cap', capped.offset > 0 && capped.offset <= 1000, capped.offset)

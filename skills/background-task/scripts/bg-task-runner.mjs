@@ -192,6 +192,7 @@ export function createNotifyScanner(path, pattern, {
   let carry = ''
   let base = 0          // character position of carry[0] in the whole output
   let reportedEnd = -1  // character position where the last reported match ended
+  let shownUntil = 0    // character position where the last excerpt ended, across checks
 
   // `endByte` is the log position just past the last character of `text`.
   const search = (text, endByte, found) => {
@@ -206,8 +207,11 @@ export function createNotifyScanner(path, pattern, {
       if (m[0] ? end <= carry.length : end < carry.length || base + end <= reportedEnd) continue
       reportedEnd = base + end
       if (end <= shownTo) continue // already inside the previous excerpt
-      const [from, to] = excerptRange(window, m.index, end)
+      let [from, to] = excerptRange(window, m.index, end)
+      // Leading context starts after what earlier excerpts showed, but never cuts the match.
+      from = Math.max(from, Math.min(shownUntil - base, m.index))
       shownTo = to
+      shownUntil = base + to
       const excerpt = sliceChars(window, from, to).trimStart()
       found.excerpts.push(excerpt.trimEnd())
       found.spans.push({ from: byteAt(window.indexOf(excerpt, from)), at: byteAt(m.index), end: byteAt(end) })
