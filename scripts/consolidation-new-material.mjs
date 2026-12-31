@@ -12,7 +12,7 @@ const [brain, report, max] = process.argv.slice(2)
 
 // Lines and files that maintenance writes itself, or that are counted below.
 const clock = '(?:[01]\\d|2[0-3]):[0-5]\\d'
-const maintenanceLine = new RegExp(`^(?:\\s*|# \\d{4}-\\d{2}-\\d{2}(?: \\(\\w+\\))?|- (?:${clock} — |\\[${clock}\\] )(?:memory consolidation (?:started|completed)|maintenance: consolidation session)|- \\(backfilled from git\\) — .*)$`)
+const maintenanceLine = new RegExp(`^(?:\\s*|# \\d{4}-\\d{2}-\\d{2}(?: \\(\\w+\\))?|- (?:${clock} — |\\[${clock}\\] )(?:memory consolidation (?:started|completed)|maintenance: consolidation session)|- \\(backfilled from git\\) (?:${clock} )?— .*|- \\[${clock}\\] \\[\\d{4}-\\d{2}-\\d{2} retrospective\\] .*)$`)
 const bookkeepingSubject = /^chore: (?:consolidate memory|memory reflection|memory reflection checkpoint) \(\d{4}-\d{2}-\d{2}\)(?: — checklist)?$/
 const bookkeepingPath = /^memory\/(?:TODAY\.md|SUMMARY\.md|daily\/[^/]+\.md|\.last_consolidation|\.trim-review-state\.json|episodic\/consolidation-progress-\d{4}-\d{2}-\d{2}\.md|episodic\/archive\/consolidation-history-\d{4}-H[12]\.md)$/
 

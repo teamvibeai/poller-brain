@@ -1312,6 +1312,19 @@ test('new material: maintenance lines do not count', t => {
   assertSkipped(guard(dir))
 })
 
+for (const [shape, line] of [
+  ['timed git backfill', n => `- (backfilled from git) 15:3${n} — shipped change ${n}`],
+  ['retrospective log-write', n => `- [15:3${n}] [${dateAgo(1)} retrospective] shipped change ${n}`],
+]) {
+  test(`new material: ${shape} lines do not count`, t => {
+    const { dir } = history(t)
+    const lines = singleDay() + [1, 2, 3].map(n => `${line(n)}\n`).join('')
+    write(dir, 'memory/TODAY.md', lines)
+    write(dir, `memory/daily/${dateAgo(1)}.md`, lines)
+    assertSkipped(guard(dir))
+  })
+}
+
 for (const [subject, path] of [
   [`chore: consolidate memory (${dateAgo(0)})`, 'memory/core/LEARNINGS.md'],
   [`chore: memory reflection (${dateAgo(0)})`, `memory/episodic/reflection-${dateAgo(0)}.md`],
