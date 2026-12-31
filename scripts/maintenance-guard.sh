@@ -1,7 +1,8 @@
 #!/bin/bash
 # Checks if maintenance consolidation should run.
 # Exit 0 = fresh consolidation needed; exit 1 = skip or inspection required.
-# Unfinished cycles require explicit inspection and audited marker repair.
+# A crashed cycle's marker is closed automatically only when safe (see
+# consolidation-marker.sh auto-recover); otherwise explicit audited repair.
 # Unknown history blocks fresh starts before cadence.
 # Completion requires a final commit and committed report-pair evidence.
 # Usage: bash "$CLAUDE_CONFIG_DIR/scripts/maintenance-guard.sh" [brain_dir]
@@ -97,8 +98,21 @@ if [ "$MAINTENANCE_DISABLED" = true ]; then
   echo "consolidation_needed: false (maintenance_disabled${INSPECTION_NOTE})"
   exit 1
 fi
+RECOVERY_NOTE=""
 if [ "$STATE_STATUS" -ne 0 ]; then
-  echo "consolidation_inspect: true (state check exit $STATE_STATUS; ${STATE_OUTPUT:-unknown state check error}; inspect existing work, start marker and history/reports; do not start a fresh cycle before state is verified)"
+  # inspect: 0 means no marker, so there is nothing to recover.
+  if ! OBSERVED=$(bash "$SCRIPT_DIR/consolidation-marker.sh" inspect "$BRAIN_DIR"); then
+    if RECOVERY=$(bash "$SCRIPT_DIR/consolidation-marker.sh" auto-recover "$BRAIN_DIR" "$OBSERVED"); then
+      echo "$RECOVERY"
+      STATE_OUTPUT=$(bash "$SCRIPT_DIR/consolidation-state.sh" "$BRAIN_DIR")
+      STATE_STATUS=$?
+    else
+      RECOVERY_NOTE="; $RECOVERY"
+    fi
+  fi
+fi
+if [ "$STATE_STATUS" -ne 0 ]; then
+  echo "consolidation_inspect: true (state check exit $STATE_STATUS; ${STATE_OUTPUT:-unknown state check error}${RECOVERY_NOTE}; inspect existing work, start marker and history/reports; do not start a fresh cycle before state is verified)"
   exit 1
 fi
 

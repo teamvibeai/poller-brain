@@ -1,6 +1,6 @@
 // Shared strict memory transaction for consolidation-apply/commit.sh. No recovery:
 // a killed process leaves the lifecycle lock and marker for explicit inspection.
-import { readFileSync, writeFileSync, openSync, closeSync, fchmodSync, lstatSync, mkdirSync, rmdirSync, unlinkSync, renameSync, copyFileSync, mkdtempSync, rmSync, realpathSync } from 'node:fs'
+import { readFileSync, writeFileSync, appendFileSync, openSync, closeSync, fchmodSync, lstatSync, mkdirSync, rmdirSync, unlinkSync, renameSync, copyFileSync, mkdtempSync, rmSync, realpathSync } from 'node:fs'
 import { resolve, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
@@ -173,6 +173,8 @@ try {
     if (!/^step (?:1[b-c]?|2|3|4|5[b-d]?|7)$/.test(boundary) || args.length > 1) fail('unsupported mutation step')
     const plan = JSON.parse(readFileSync(args[0] && args[0] !== '-' ? args[0] : 0, 'utf8'))
     if (plan.version !== 1 || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(plan.baseline) || !Array.isArray(plan.mutations)) fail('invalid mutation manifest')
+    // A declared alarm must outlive this process: it blocks automatic recovery.
+    if (plan.validation?.alarms?.length) appendFileSync(`${marker}.alarm`, `${start} transaction ${boundary}\n`)
     if (!plan.validation || !Array.isArray(plan.validation.alarms) || plan.validation.alarms.length) fail('missing validation or unresolved validation alarms')
     git(['merge-base', '--is-ancestor', plan.baseline, head])
     if (plan.baseline !== start) git(['merge-base', '--is-ancestor', start, plan.baseline])
