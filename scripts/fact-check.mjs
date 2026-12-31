@@ -61,27 +61,40 @@ function names(dir, found = new Set()) {
 // Lines outside fenced and indented code blocks.
 function prose(text) {
   let fence = null
-  let blank = true
+  let boundary = true // an indented code block may start: it cannot interrupt a paragraph
   let code = false
-  let list = false
+  const items = [] // content columns of the open list items
+  const close = indent => { while (items.at(-1) > indent) items.pop() }
   return text.split('\n').map((raw, i) => {
     const line = raw.replace(/\r$/, '').replace(/^(?:\s{0,3}>\s?)+/, '')
+      .replace(/^[ \t]+/, space => space.replace(/\t/g, '    '))
     const marker = /^\s*(?:(?:[-+*]|\d+[.)])\s+)?(`{3,}|~{3,})(.*)$/.exec(line)
     if (fence) {
-      if (marker && marker[1].startsWith(fence) && !marker[2].trim()) fence = null
+      if (marker && marker[1].startsWith(fence) && !marker[2].trim()) { fence = null; boundary = true }
       return null
     }
-    if (marker && !(marker[1][0] === '`' && marker[2].includes('`'))) {
-      fence = marker[1]
-      if (/^\S/.test(line)) list = false
-      return null
-    }
-    if (!line.trim()) { blank = true; return null }
-    code = !list && /^(?: {4}|\t)/.test(line) && (blank || code)
-    blank = false
+    if (!line.trim()) { boundary = true; return null }
+    const indent = line.search(/\S/)
+    if (boundary) close(indent)
+    // Indented code is four columns past the enclosing list item, if any.
+    const depth = indent - (items.findLast(column => column <= indent) ?? 0)
+    code = depth >= 4 && (boundary || code)
+    boundary = false
     if (code) return null
-    if (/^\s*(?:[-+*]|\d+[.)])\s/.test(line)) list = true
-    else if (/^\S/.test(line)) list = false
+    const rule = depth < 4 && /^\s*(?:#{1,6}(?:\s|$)|(?:=+|-{2,})\s*$|([-_*])(?:\s*\1){2,}\s*$)/.test(line)
+    const item = !rule && /^\s*(?:[-+*]|\d+[.)])(\s+|$)/.exec(line)
+    if (item) {
+      close(indent)
+      // Five or more spaces after the marker start a code block inside the item.
+      items.push(item[0].length - (item[1].length > 4 ? item[1].length - 1 : item[1] ? 0 : -1))
+    }
+    if (marker && depth < 4 && !(marker[1][0] === '`' && marker[2].includes('`'))) {
+      fence = marker[1]
+      if (!item) close(indent)
+      return null
+    }
+    if (rule) { close(indent); boundary = true }
+    if (item && item[1].length > 4) { code = true; return null }
     return { line, number: i + 1 }
   }).filter(Boolean)
 }

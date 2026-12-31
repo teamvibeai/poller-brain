@@ -77,6 +77,34 @@ test('code blocks, placeholders, globs, retired entries and outside paths are no
   assert.equal(run(), 'fact_check: no checkable claims\n')
 })
 
+test('indented code inside list items and after headings is not reported', t => {
+  const text = [
+    '- item', '', '      memory/gone-in-list.md', '', '      memory/gone-in-list-again.md',
+    '1. step', '', '\t\tmemory/gone-tabbed.md',
+    '- outer', '  - inner', '', '        memory/gone-nested.md',
+    '-     memory/gone-after-marker.md',
+    '## Heading', '    memory/gone-after-heading.md',
+    '- item', '', '  ## Inner heading', '      memory/gone-after-inner-heading.md',
+    'Title', '---', '    memory/gone-after-setext.md',
+    '```', 'x', '```', '    memory/gone-after-fence.md',
+  ].join('\n')
+  assert.equal(fixture(t, { [NOTE]: `${text}\n` }).run(), 'fact_check: no checkable claims\n')
+})
+
+test('indented prose of list items and paragraphs is still checked', t => {
+  const text = [
+    '- item', '', '    memory/in-item.md',
+    '  - nested', '', '      memory/in-nested.md',
+    '', '  memory/back-in-outer.md',
+    '10. step', '', '    memory/in-numbered.md',
+    '', 'Paragraph', '    memory/continued.md',
+    '## Heading', '- after `memory/after-heading.md`',
+  ].join('\n')
+  const { statuses } = fixture(t, { [NOTE]: `${text}\n` })
+  assert.deepEqual(Object.keys(statuses()), ['memory/in-item.md', 'memory/in-nested.md', 'memory/back-in-outer.md',
+    'memory/in-numbered.md', 'memory/continued.md', 'memory/after-heading.md'])
+})
+
 test('nothing in memory is executed and links leading outside the brain are not followed', t => {
   const outside = fixture(t, { 'secret.md': '`memory/from-outside.md`\n' })
   const { dir, write, statuses } = fixture(t)
