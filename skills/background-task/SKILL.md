@@ -407,13 +407,15 @@ explicit `--quiet-checkpoints`, interval, or eager mode. Matches are checked on 
 poll (normally every 300 ms), and a match flushes immediately. No mode sends empty
 checkpoints just because a timer expired.
 
-**Known limitation:** notify matching peeks at only the last ~1500 bytes of unflushed
-output, rather than searching everything since the last flush. A matching line can be
-pushed out of this window by a large burst before the next check. This matters especially
-in default quiet mode (including notify-only launches), explicit quiet mode, or with a
-long checkpoint interval, because there are fewer flushes to reset the window. See
-[poller-brain#405](https://github.com/teamvibeai/poller-brain/issues/405); matching behavior
-is unchanged by the quiet default.
+All output is scanned once, independently of checkpoints, so a match is reported even when
+much more output follows it at once. The checkpoint shows the matching line with a little
+context, ahead of the latest output if the match is no longer in it. Several matches found in
+one check share one checkpoint (with many, only some are shown). A match first seen after the
+task ended arrives in the final result or in its own checkpoint just before it.
+
+- `^` and `$` match at the start and end of each line.
+- A line (or a multi-line match) longer than 4096 characters may be missed.
+- One check scans at most 8 MB; the rest is scanned at the next check.
 
 ### Fast interim visibility: `--eager-checkpoints`
 
@@ -437,8 +439,7 @@ trigger mode.
 
 This explicitly selects the default: no automatic interim checkpoints. `--notify-on`
 matches still flush immediately if you also pass it. Use notify-only or explicit quiet
-plus notify when only a specific line is worth an interim wake, keeping the bounded
-matching-window limitation above in mind.
+plus notify when only a specific line is worth an interim wake.
 
 Without `--notify-on`, both omitted checkpoint flags and `--quiet-checkpoints` mean
 **zero interim checkpoints**. The full `output.log` record and the terminal result remain

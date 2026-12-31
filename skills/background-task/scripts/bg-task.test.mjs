@@ -17,7 +17,7 @@ const { parseArgs, taskId, taskRoot, taskRow, listTasks, formatTaskList, parseSt
   await import(join(HERE, 'bg-task.mjs'))
 const {
   buildPrompt, buildCheckpointPrompt, tailOf, deltaOf, countRunningSiblings,
-  parseRunnerArgs, noteOf, writeInboxMessage, flushIntervalSec,
+  parseRunnerArgs, noteOf, writeInboxMessage, flushIntervalSec, createNotifyScanner,
 } = await import(join(HERE, 'bg-task-runner.mjs'))
 
 let pass = 0, fail = 0
@@ -463,6 +463,86 @@ console.log('deltaOf — new-since-last-checkpoint, not the whole tail')
   eq('truncation is flagged', capped.truncated, true)
 
   eq('missing file → empty, no throw', deltaOf(join(WORK, 'nope.txt'), 0).text, '')
+}
+
+console.log('createNotifyScanner — every byte once, whatever the read boundaries (#405)')
+{
+  const f = join(WORK, 'scan.txt')
+  const all = (s) => s.scan().excerpts
+
+  // No newlines, 3-byte characters and an emoji: the 64-byte reads split both.
+  writeFileSync(f, `${'€'.repeat(100)}NEEDLE-žluťoučký-🚀${'€'.repeat(100)}`)
+  for (const chunkBytes of [61, 62, 63, 64]) {
+    const found = all(createNotifyScanner(f, 'NEEDLE-žluťoučký-🚀', { chunkBytes, overlapChars: 40 }))
+    eq(`${chunkBytes}-byte reads: one match across a border`, found.length, 1)
+    has(`${chunkBytes}-byte reads: multi-byte text intact`, found[0], 'NEEDLE-žluťoučký-🚀')
+    ok(`${chunkBytes}-byte reads: no replacement characters`, !found[0]?.includes('\uFFFD'), found[0])
+  }
+
+  // A write that stops in the middle of a character, then of the matching word.
+  const bytes = Buffer.from('před NEEDLE po\n')
+  writeFileSync(f, bytes.subarray(0, 2))
+  const s = createNotifyScanner(f, 'NEEDLE')
+  eq('nothing yet', all(s).length, 0)
+  writeFileSync(f, bytes.subarray(0, 9))
+  eq('half a word is not a match', all(s).length, 0)
+  writeFileSync(f, bytes)
+  eq('completed by a later check', all(s).join('|'), 'před NEEDLE po')
+  writeFileSync(f, Buffer.concat([bytes, Buffer.from('more\n')]))
+  eq('not reported again from the overlap', all(s).length, 0)
+  writeFileSync(f, Buffer.concat([bytes, Buffer.from('more\nNEEDLE again\n')]))
+  has('a new occurrence is reported', all(s)[0], 'NEEDLE again')
+
+  writeFileSync(f, 'URL ab')
+  const grow = createNotifyScanner(f, 'URL \\S+')
+  eq('unterminated line matches', all(grow).length, 1)
+  writeFileSync(f, 'URL abcdef\n')
+  eq('the same match growing is not a second one', all(grow).length, 0)
+
+  writeFileSync(f, `first\nERROR: boom\n${'filler\n'.repeat(1000)}`)
+  eq('^ and $ are line anchors', all(createNotifyScanner(f, '^ERROR: boom$', { chunkBytes: 64 })).length, 1)
+  writeFileSync(f, `${'a'.repeat(20)}\nxx END-of-line\n`)
+  eq('$ does not match where a read stopped mid-line',
+    all(createNotifyScanner(f, 'END$', { chunkBytes: 27 })).length, 0)
+
+  writeFileSync(f, `NEEDLE one\n${'filler\n'.repeat(1000)}NEEDLE two\n`)
+  const many = all(createNotifyScanner(f, 'NEEDLE \\w+', { chunkBytes: 100 }))
+  eq('several matches in one check come back together', many.length, 2)
+
+  // Lines about one context length apart: the second excerpt must not repeat the first match.
+  const spaced = (gap) => `NEEDLE one\n${'filler\n'.repeat(Math.floor(gap / 7))}${'z'.repeat(gap % 7)}\nNEEDLE two\n`
+  const count = (excerpts, text) => excerpts.join('\n').split(text).length - 1
+  const repeated = []
+  for (let gap = 440; gap <= 1040; gap++) {
+    writeFileSync(f, spaced(gap))
+    const found = all(createNotifyScanner(f, 'NEEDLE \\w+'))
+    if (count(found, 'NEEDLE one') !== 1 || count(found, 'NEEDLE two') !== 1) repeated.push(gap)
+  }
+  eq('nearby matches are each shown once', repeated.join(), '')
+
+  const full = spaced(440)
+  writeFileSync(f, full.slice(0, full.indexOf('NEEDLE two')))
+  const twice = createNotifyScanner(f, 'NEEDLE \\w+')
+  const first = all(twice)
+  writeFileSync(f, full)
+  const second = all(twice)
+  eq('a later check does not repeat the earlier match', count([...first, ...second], 'NEEDLE one'), 1)
+  eq('and still reports the new one', count(second, 'NEEDLE two'), 1)
+
+  writeFileSync(f, `NEEDLE one\n${'filler\n'.repeat(1000)}NEEDLE two\n`)
+  const capped = createNotifyScanner(f, 'NEEDLE two', { chunkBytes: 100, maxBytes: 1000 })
+  eq('one check stops at the byte cap', all(capped).length, 0)
+  ok('offset within the cap', capped.offset > 0 && capped.offset <= 1000, capped.offset)
+  let later = []
+  for (let i = 0; i < 20 && !later.length; i++) later = all(capped)
+  eq('later checks reach the rest', later.length, 1)
+
+  writeFileSync(f, Array.from({ length: 200 }, (_, i) => `HIT-${i} ${'y'.repeat(900)}\n`).join(''))
+  const flood = createNotifyScanner(f, 'HIT-\\d+').scan()
+  has('a flood of matches keeps the first', flood.excerpts[0], 'HIT-0 ')
+  has('and the latest', flood.excerpts.at(-1), 'HIT-199 ')
+  ok('within a bounded payload', flood.excerpts.join('').length <= 6000, flood.excerpts.join('').length)
+  eq('and says some were left out', flood.omitted, true)
 }
 
 console.log('tailOf')
@@ -963,6 +1043,68 @@ console.log('--notify-on alone opts into matching output, without periodic chatt
   has('terminal result preserved', drops.at(-1), 'has finished with exit code 0')
   eq('notify-only retains the full output log', readFileSync(join(dir, 'output.log'), 'utf8'),
     'plain-line\nAUTH-URL-abc123\nstill-plain\n')
+}
+
+console.log('--notify-on finds a match buried under 200 KB of later output (#405)')
+for (const [mode, flags] of [
+  ['default', []], ['quiet', ['--quiet-checkpoints']], ['interval', ['--checkpoint-interval', '20']],
+]) {
+  // One write, so no check can see the match while it is still near the end of the log.
+  const script = 'process.stdout.write("AUTH-" + "URL-abc123\\n" + "filler-line\\n".repeat(17000)); setTimeout(() => {}, 1500)'
+  launch(['--name', `unit-buried-${mode}`, '--ttl', '30', ...flags, '--notify-on', 'AUTH-URL',
+    '--', process.execPath, '-e', script], { BG_TASK_CHECK_INTERVAL_MS: '50' })
+  const dir = latestDir()
+  await waitDone(dir)
+  const drops = dropTexts(dir)
+  eq(`${mode}: one checkpoint and the final result`, drops.length, 2)
+  has(`${mode}: checkpoint carries the matching text`, drops[0], 'AUTH-URL-abc123')
+  has(`${mode}: it is an interim checkpoint`, drops[0], 'interim checkpoint')
+  ok(`${mode}: not repeated in the final result`, !drops.at(-1).includes('AUTH-URL-abc123'))
+}
+
+console.log('--notify-on match in the last output before exit (#405)')
+for (const [label, after, count] of [['in the tail', 0, 1], ['behind the tail', 17000, 2]]) {
+  const script = `process.stdout.write("AUTH-" + "URL-last\\n" + "filler-line\\n".repeat(${after}))`
+  // The check interval outlasts the task: only the end-of-task scan can see the match.
+  launch(['--name', 'unit-last', '--ttl', '30', '--notify-on', 'AUTH-URL', '--', process.execPath, '-e', script],
+    { BG_TASK_CHECK_INTERVAL_MS: '20000' })
+  const dir = latestDir()
+  await waitDone(dir)
+  const drops = dropTexts(dir)
+  eq(`${label}: drop count`, drops.length, count)
+  has(`${label}: match delivered`, drops[0], 'AUTH-URL-last')
+  has(`${label}: final result comes last`, drops.at(-1), 'has finished with exit code 0')
+}
+
+console.log('--notify-on match already in the shown output is not repeated, whatever its context (#405)')
+{
+  // [label, numbered lines after the match, check interval, drops]. 100 lines keep the match
+  // inside the last 1500 bytes while its earlier context is not; 160 push just the match out.
+  for (const [label, after, interval, count] of [
+    ['exit, match in the tail', 100, '20000', 1],
+    ['running, match in the latest output', 100, '50', 2],
+    ['exit, match just behind the tail', 160, '20000', 2],
+    ['running, match just behind the latest output', 160, '50', 2],
+  ]) {
+    const script = 'const lines = (p, n) => Array.from({ length: n }, (_, i) => p + "-" + String(i).padStart(4, "0") + "\\n").join("");' +
+      `process.stdout.write(lines("before", 200) + "AUTH-" + "URL-mid\\n" + lines("after", ${after}));` +
+      (interval === '50' ? 'setTimeout(() => {}, 1500)' : '')
+    launch(['--name', 'unit-context', '--ttl', '30', '--notify-on', 'AUTH-URL', '--', process.execPath, '-e', script],
+      { BG_TASK_CHECK_INTERVAL_MS: interval })
+    const dir = latestDir()
+    await waitDone(dir)
+    const drops = dropTexts(dir)
+    eq(`${label}: drop count`, drops.length, count)
+    // After a running checkpoint the final result repeats the log tail by design.
+    const shown = interval === '50' ? drops[0] : drops.join('\n')
+    eq(`${label}: match delivered once`, shown.split('AUTH-URL-mid').length - 1, 1)
+    const first = drops[0].match(/(before|after)-\d{4}/g) ?? []
+    eq(`${label}: no line twice in one message`, first.length - new Set(first).size, 0)
+    if (interval !== '50' && count === 2) {
+      eq(`${label}: excerpt stops where the final tail starts`,
+        first.filter((line) => drops[1].includes(line)).join(), '')
+    }
+  }
 }
 
 console.log('--quiet-checkpoints suppresses the quiet/ceiling triggers entirely (poller-brain#403)')
