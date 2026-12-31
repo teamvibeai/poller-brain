@@ -82,6 +82,9 @@ Returns messages (newest first) with `user`, `text`, `ts`, `is_bot`, `thread_ts`
 
 **Size budget:** the serialized result is at most 60,000 characters. A longer page keeps only whole messages from the start of the page and adds `truncated: true`, `omitted_messages` and a `hint`. Continue with the same `channel`, `latest` set to the `ts` of the last returned message, and the same `oldest` if you gave one. A single message that exceeds the budget is reduced as in `read_thread` and marked `message_truncated: true`.
 
+### get_user_info — Resolve a user ID to a name
+When you have a user ID (`U…`, `W…` or `<@U…>`) and need to know who it is, call `get_user_info(user_id)` instead of asking people; it is read-only and returns `user_id`, `display_name`, `real_name`, `is_bot`, `deleted` and `tz`.
+
 ### upload_snippet — Upload code/text snippet
 - `title` (required): Snippet title
 - `content` (required): Snippet content
