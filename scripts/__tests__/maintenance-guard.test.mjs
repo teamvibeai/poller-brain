@@ -48,7 +48,8 @@ function brain(t, { today, newestDaysAgo = 3, promoted = false, olderPromoted = 
   git('init', '-q')
   for (const days of [newestDaysAgo + 1, newestDaysAgo]) {
     writeFileSync(join(dir, 'reports', `${dateAgo(days)}-memory-consolidation.json`), '{"operationType":"consolidation"}\n')
-    git('add', '--', 'reports')
+    // TODAY.md content here predates the newest report, so it is not new material.
+    git('add', '--', 'reports', ...(today === undefined ? [] : ['memory']))
     git('commit', '-qm', `chore: consolidate memory (${dateAgo(days)})`)
   }
   return dir
@@ -264,7 +265,7 @@ for (const kind of ['maintenance', 'reflection']) {
     t.after(() => rmSync(dir, { recursive: true, force: true }))
     mkdirSync(join(dir, 'lib'))
     for (const file of [`${kind}-guard.sh`, 'consolidation-state.sh', 'consolidation-marker.sh',
-      'consolidation-history.mjs', 'consolidation-history-schema.mjs']) {
+      'consolidation-history.mjs', 'consolidation-history-schema.mjs', 'consolidation-new-material.mjs']) {
       copyFileSync(join(repoRoot, 'scripts', file), join(dir, file))
     }
     if (helper !== undefined) writeFileSync(join(dir, 'lib', 'tier-coverage.sh'), helper)
@@ -1249,3 +1250,182 @@ for (const kind of ['maintenance', 'reflection']) {
     for (const field of ['status', 'stdout', 'stderr']) assert.equal(nested[field], absent[field])
   })
 }
+
+// #316: the report streak skips only while nothing new arrived since the newest report.
+const entries = (count, label = 'finding') => Array.from({ length: count }, (_, i) => `- [11:0${i}] ${label}: detail ${i}\n`).join('')
+const baseToday = () => singleDay() + '- [10:00] log: routine\n'
+
+function write(dir, path, text) {
+  mkdirSync(join(dir, path, '..'), { recursive: true })
+  writeFileSync(join(dir, path), text)
+}
+
+function assertSkipped(result) {
+  assert.equal(result.status, 1, result.stdout)
+  assert.match(result.stdout, /consolidation_needed: false \(idle-skip/)
+}
+
+function assertNotSkipped(result, reason) {
+  assert.equal(result.status, 0, result.stdout)
+  assert.match(result.stdout, /consolidation_needed: true \(overdue/)
+  assert.match(result.stdout, reason)
+}
+
+test('new material: up to the line limit stays idle, one more does not', t => {
+  const { dir } = history(t, { today: baseToday() })
+  assertSkipped(guard(dir))
+  write(dir, 'memory/TODAY.md', baseToday() + entries(2))
+  assertSkipped(guard(dir))
+  write(dir, 'memory/TODAY.md', baseToday() + entries(3))
+  assertNotSkipped(guard(dir), /idle streak ignored: 3 new lines/)
+  assertSkipped(guard(dir, { CONSOLIDATION_IDLE_NEW_LINES_MAX: '3' }))
+  assertNotSkipped(guard(dir, { CONSOLIDATION_IDLE_NEW_LINES_MAX: 'abc' }), /cannot parse new-line limit/)
+})
+
+for (const path of ['memory/TODAY.md', `memory/daily/${dateAgo(1)}.md`]) {
+  for (const committed of [false, true]) {
+    test(`new material: ${committed ? 'committed' : 'uncommitted'} entries in ${path} are not skipped`, t => {
+      const { dir, git, commit } = history(t)
+      write(dir, path, singleDay() + entries(3))
+      if (committed) { git('add', '--', 'memory'); commit('log: session notes') }
+      assertNotSkipped(guard(dir), /3 new lines/)
+    })
+  }
+}
+
+test('new material: archiving existing TODAY.md lines into a daily file is not new', t => {
+  const today = singleDay() + entries(5)
+  const { dir, git, commit } = history(t, { today })
+  write(dir, `memory/daily/${dateAgo(0)}.md`, today)
+  write(dir, 'memory/TODAY.md', singleDay())
+  git('add', '--', 'memory')
+  commit('chore: archive')
+  assertSkipped(guard(dir))
+})
+
+test('new material: maintenance lines do not count', t => {
+  const { dir } = history(t)
+  const lines = `# ${dateAgo(0)} (Mon)\n\n- 01:00 — memory consolidation started\n- [01:01] memory consolidation completed\n` +
+    '- [01:02] maintenance: consolidation session\r\n- (backfilled from git) — one\n- (backfilled from git) — two\n- (backfilled from git) — three\n'
+  write(dir, 'memory/TODAY.md', lines)
+  write(dir, `memory/daily/${dateAgo(1)}.md`, lines)
+  assertSkipped(guard(dir))
+})
+
+for (const [shape, line] of [
+  ['timed git backfill', n => `- (backfilled from git) 15:3${n} — shipped change ${n}`],
+  ['retrospective log-write', n => `- [15:3${n}] [${dateAgo(1)} retrospective] shipped change ${n}`],
+]) {
+  test(`new material: ${shape} lines do not count`, t => {
+    const { dir } = history(t)
+    const lines = singleDay() + [1, 2, 3].map(n => `${line(n)}\n`).join('')
+    write(dir, 'memory/TODAY.md', lines)
+    write(dir, `memory/daily/${dateAgo(1)}.md`, lines)
+    assertSkipped(guard(dir))
+  })
+}
+
+for (const [subject, path] of [
+  [`chore: consolidate memory (${dateAgo(0)})`, 'memory/core/LEARNINGS.md'],
+  [`chore: memory reflection (${dateAgo(0)})`, `memory/episodic/reflection-${dateAgo(0)}.md`],
+  [`chore: memory reflection checkpoint (${dateAgo(0)}) — checklist`, 'memory/core/PREFERENCES.md'],
+  ['docs: cite completed run', 'memory/SUMMARY.md'],
+  ['docs: cite completed run', 'memory/episodic/archive/consolidation-history-2026-H2.md'],
+  ['log: session', 'memory/TODAY.md'],
+  ['chore: unrelated work', 'notes.md'],
+]) {
+  test(`new material: bookkeeping commit stays idle: ${subject} ${path}`, t => {
+    const { dir, git } = history(t)
+    write(dir, path, 'one line\n')
+    git('add', '--', path)
+    git('commit', '-qm', subject)
+    assertSkipped(guard(dir))
+  })
+}
+
+for (const path of ['memory/semantic/new.md', 'memory/core/LEARNINGS.md', 'memory/semantic/příklad.md']) {
+  test(`new material: a memory commit of ${path} is not skipped`, t => {
+    const { dir, git, commit } = history(t)
+    write(dir, path, 'new fact\n')
+    git('add', '--', path)
+    commit('log: session capture')
+    assertNotSkipped(guard(dir), /memory commit since last report/)
+  })
+}
+
+test('new material: a removed memory file committed later is not skipped', t => {
+  const { dir, git, commit } = history(t)
+  write(dir, 'memory/semantic/old.md', 'fact\n')
+  git('add', '--', 'memory')
+  git('commit', '-qm', `chore: consolidate memory (${dateAgo(0)})`)
+  git('rm', '-q', 'memory/semantic/old.md')
+  commit('cleanup')
+  assertNotSkipped(guard(dir), /memory commit since last report/)
+})
+
+test('not idle: missing Git history requires inspection instead of skipping', t => {
+  const { dir } = history(t)
+  rmSync(join(dir, '.git'), { recursive: true })
+  const result = guard(dir)
+  assert.match(result.stdout, /consolidation_inspect: true/)
+  assert.doesNotMatch(result.stdout, /idle-skip/)
+})
+
+test('not idle: newest report without Git history', t => {
+  const { dir, git, commit } = history(t)
+  git('rm', '-q', '--cached', `reports/${dateAgo(3)}-memory-consolidation.md`)
+  commit('untrack report')
+  rmSync(join(dir, '.git'), { recursive: true })
+  git('init', '-q')
+  write(dir, '.gitignore', 'reports/\n')
+  git('add', '--', '.gitignore')
+  git('commit', '-qm', 'fresh history')
+  assertNotSkipped(guard(dir), /newest report has no git history/)
+})
+
+test('not idle: shallow clone with a visible completed cycle', t => {
+  const { dir, git, checkpoint, pair, commit } = history(t)
+  const date = dateAgo(3)
+  checkpoint(date)
+  pair(date)
+  git('add', '--', 'reports', 'memory')
+  commit(`chore: consolidate memory (${date})`)
+  assertSkipped(guard(dir))
+  writeFileSync(join(dir, '.git', 'shallow'), git('rev-list', '--max-parents=0', 'HEAD') + '\n')
+  assertNotSkipped(guard(dir), /shallow git history/)
+})
+
+for (const path of ['memory/TODAY.md', `memory/daily/${dateAgo(1)}.md`]) {
+  for (const kind of ['directory', 'dangling symlink']) {
+    test(`not idle: unreadable ${path} (${kind})`, t => {
+      const { dir } = history(t)
+      mkdirSync(join(dir, path, '..'), { recursive: true })
+      if (kind === 'directory') mkdirSync(join(dir, path))
+      else symlinkSync('absent-target', join(dir, path))
+      assertNotSkipped(guard(dir), /cannot verify new material/)
+    })
+  }
+}
+
+test('not idle: a failing git log', t => {
+  const { dir } = history(t)
+  const bin = join(dir, 'bin')
+  mkdirSync(bin)
+  const actualGit = spawnSync('which', ['git'], { encoding: 'utf8' }).stdout.trim()
+  writeFileSync(join(bin, 'git'), `#!/bin/bash\nif [ "$3" = log ] && [ "$4" = -1 ]; then exit 2; fi\nexec '${actualGit}' "$@"\n`, { mode: 0o755 })
+  assertNotSkipped(guard(dir, { PATH: `${bin}:${process.env.PATH}` }), /cannot verify new material/)
+})
+
+test('new material: a memory change made only in a merge commit is not skipped', t => {
+  const { dir, git } = history(t)
+  git('checkout', '-q', '-b', 'side')
+  write(dir, 'notes.md', 'side\n')
+  git('add', '--', 'notes.md')
+  git('commit', '-qm', 'side work')
+  git('checkout', '-q', '-')
+  git('merge', '-q', '--no-ff', '--no-commit', 'side')
+  write(dir, 'memory/core/LEARNINGS.md', 'added while merging\n')
+  git('add', '--', 'memory')
+  git('commit', '-qm', 'merge side')
+  assertNotSkipped(guard(dir), /memory commit since last report/)
+})
