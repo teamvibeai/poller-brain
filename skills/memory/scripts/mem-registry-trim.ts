@@ -64,6 +64,7 @@ import {
   type UnreliableHook,
   type ContentCoverage,
 } from "./lib/mem-registry-trim-core.js";
+import { evaluateRegistry, printTrimExhausted } from "./lib/mem-scaled-threshold-core.js";
 
 const REGISTRY_PATH = brainPath("memory/MEM_REGISTRY.md");
 const DEST_DIRS = ["core", "semantic", "episodic", "procedural"];
@@ -193,16 +194,21 @@ function main(): void {
   if (!apply) {
     printIndexRejections(indexRejections);
     printUnreliableHooks(unreliableHooks);
-    const review = reviewProposals(resolveBrainRoot(), "memory/MEM_REGISTRY.md", registryBefore, candidates, destinations);
+    let fingerprinted = true;
+    const review = reviewProposals(resolveBrainRoot(), "memory/MEM_REGISTRY.md", registryBefore, candidates, destinations,
+      () => { fingerprinted = false; });
     if (review === null) return;
     if (candidates.length === 0) {
       console.log(
         `No promoted rows to propose (${alreadyPointer} already pointers out of ${totalDataRows} data rows, ` +
           `checked against ${destinations.length} destination file(s)). No-op.`
       );
-      return;
+    } else if (review.length > 0) {
+      printProposals(review);
     }
-    if (review.length > 0) printProposals(review);
+    if (fingerprinted && review.length === 0) {
+      printTrimExhausted("memory/MEM_REGISTRY.md", evaluateRegistry(registryBefore), candidates.length);
+    }
     return;
   }
 

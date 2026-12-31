@@ -324,5 +324,86 @@ try {
     }
     console.log(`${ending}: learnings + registry unchanged hits, byte-change misses, restored-history misses`);
   }
+  // "trim exhausted": over the scaled threshold with nothing left to review.
+  const names: Record<string, string> = { learnings: learning, registry };
+  const exhausted = (output: string): string[] => output.split("\n").filter(l => l.startsWith("trim exhausted:"));
+  const expected = (kind: string, threshold: number, rejected: number): string => {
+    const size = fs.statSync(path.join(root, names[kind])).size;
+    return `trim exhausted: ${names[kind]} is ${size}B, threshold ${threshold}B, overage ${size - threshold}B, ` +
+      `previously rejected ${rejected}. No automatic candidate is left; needs human review.`;
+  };
+  const discover = (kind: string, ...args: string[]): string[] => {
+    const before = fs.readFileSync(path.join(root, names[kind]));
+    const output = proposal(kind, ...args);
+    check(fs.readFileSync(path.join(root, names[kind])).equals(before), `${kind}: discovery keeps source bytes`);
+    return exhausted(output);
+  };
+  const silent = (kind: string, why: string, ...args: string[]): void =>
+    check(discover(kind, ...args).length === 0, `${kind}: no exhausted line ${why}`);
+  const says = (kind: string, threshold: number, rejected: number): void =>
+    assert.deepEqual(discover(kind), [expected(kind, threshold, rejected)]);
+
+  const long = body.repeat(12);
+  const bigLearnings = `- **Preserve deployment evidence** — ${long} [MEM-124]\n\n- **Dated lesson** — ${long} [${key}]\n`;
+  const bigRows = `| Key | Status | Created | Description |\n|---|---|---|---|\n| MEM-125 | ACTIVE | 2026-09-01 | ${long} |\n| ${registryKey} | ACTIVE | 2026-11-01 | ${long} |\n`;
+  const bigDest = dest.split(body).join(long);
+  write(REVIEW_STATE_PATH, JSON.stringify({ version: 1, rejections: [] }));
+  write(learning, bigLearnings); write(registry, bigRows);
+
+  write(destination, "No citations here.\n");
+  for (const kind of ["learnings", "registry"]) says(kind, 5000, 0);
+
+  fs.writeFileSync(path.join(root, destination), Buffer.from([0xff]));
+  for (const kind of ["learnings", "registry"]) silent(kind, "when the fingerprint is unavailable without candidates");
+
+  write(destination, bigDest);
+  const bigRefs: Record<string, string[]> = {};
+  for (const kind of ["learnings", "registry"]) {
+    silent(kind, "while candidates need review");
+    bigRefs[kind] = refs(proposal(kind));
+    const record = cli(kind, "--reject", bigRefs[kind][0], "--reason", "Incidental");
+    check(record.status === 0 && exhausted(record.stdout).length === 0, `${kind}: recording never reports exhaustion`);
+  }
+  complete();
+  for (const kind of ["learnings", "registry"]) {
+    silent(kind, "while one of two candidates needs review");
+    check(exhausted(proposal(kind, "--reject", bigRefs[kind][1], "--reason", "Incidental")).length === 0, `${kind}: last recording is silent`);
+    silent(kind, "while a rejection is only pending");
+  }
+  complete();
+  for (const kind of ["learnings", "registry"]) {
+    says(kind, 5000, 2);
+    silent(kind, "on explicit reconsideration", "--reconsider");
+  }
+  for (const [kind, approvedKey] of [["learnings", "MEM-124"], ["registry", "MEM-125"]]) {
+    const before = read(names[kind]);
+    const applied = cli(kind, "--apply", "--only", approvedKey);
+    check(applied.status === 0 && exhausted(applied.stdout).length === 0, `${kind}: apply never reports exhaustion`);
+    write(names[kind], before);
+  }
+  fs.writeFileSync(path.join(root, destination), Buffer.concat([Buffer.from(bigDest), Buffer.from([0xff])]));
+  for (const kind of ["learnings", "registry"]) silent(kind, "when the fingerprint is unavailable with candidates");
+
+  write(destination, "No citations here.\n");
+  write(learning, `# Notes on MEM-124\n${long}\n${long}\n`);
+  check(cli("learnings").stderr.includes("0 entries parsed"), "fixture reaches the format-mismatch path");
+  silent("learnings", "on an entry-format mismatch");
+  write(learning, source); write(registry, rows);
+  for (const kind of ["learnings", "registry"]) silent(kind, "within the threshold");
+
+  // The count-scaled threshold, not the 5000B floor, decides.
+  const scaled = (size: number) => ({
+    learnings: Array.from({ length: 40 }, (_, i) => `- Lesson ${"x".repeat(size)} [MEM-${300 + i}]\n`).join(""),
+    registry: Array.from({ length: 40 }, (_, i) => `| MEM-${300 + i} | ACTIVE | 2026-09-01 | ${"x".repeat(size)} |\n`).join(""),
+  });
+  for (const kind of ["learnings", "registry"] as const) {
+    write(names[kind], scaled(110)[kind]);
+    check(fs.statSync(path.join(root, names[kind])).size > 5000, `${kind}: fixture is above the floor`);
+    silent(kind, "below the scaled threshold");
+    write(names[kind], scaled(200)[kind]);
+    says(kind, 6300, 0);
+    fs.unlinkSync(path.join(root, names[kind]));
+    check(exhausted(proposal(kind)).length === 0, `${kind}: no exhausted line for a missing file`);
+  }
   console.log(`${checks} review-ledger checks passed, 0 failed`);
 } finally { fs.rmSync(root, { recursive: true, force: true }); }

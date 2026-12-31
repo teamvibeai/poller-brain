@@ -54,6 +54,7 @@ import { brainPath, resolveBrainRoot } from "./lib/brain-root.js";
 import { collectTrimDestinations, reviewProposals, checkReviewApplyFlags } from "./lib/trim-review-state.js";
 import {
   findLearningsTrimCandidates,
+  countLearningsEntries,
   applyLearningsTrimCandidates,
   verifyLearningsTrimStats,
   verifyLearningsTrimStructure,
@@ -67,6 +68,12 @@ import {
   type UnreliableHook,
 } from "./lib/mem-learnings-trim-core.js";
 import type { IndexRejection } from "./lib/citation-detect.js";
+import {
+  evaluate,
+  printTrimExhausted,
+  LEARNINGS_OVERHEAD_BYTES,
+  LEARNINGS_PER_ENTRY_BYTES,
+} from "./lib/mem-scaled-threshold-core.js";
 
 const LEARNINGS_PATH = brainPath("memory/core/LEARNINGS.md");
 // Deliberately excludes "core" — LEARNINGS.md entries self-cite their own
@@ -266,16 +273,23 @@ function main(): void {
       );
       return;
     }
-    const review = reviewProposals(resolveBrainRoot(), "memory/core/LEARNINGS.md", learningsBefore, candidates, destinations);
+    let fingerprinted = true;
+    const review = reviewProposals(resolveBrainRoot(), "memory/core/LEARNINGS.md", learningsBefore, candidates, destinations,
+      () => { fingerprinted = false; });
     if (review === null) return;
     if (candidates.length === 0) {
       console.log(
         `No promoted entries to propose (${alreadyPointer} already pointers out of ${totalEntries} entries, ` +
           `checked against ${destinations.length} destination file(s)). No-op.`
       );
-      return;
+    } else if (review.length > 0) {
+      printProposals(learningsBefore, review, candidates);
     }
-    if (review.length > 0) printProposals(learningsBefore, review, candidates);
+    if (fingerprinted && review.length === 0) {
+      const size = evaluate(learningsBefore, countLearningsEntries(learningsBefore),
+        LEARNINGS_OVERHEAD_BYTES, LEARNINGS_PER_ENTRY_BYTES);
+      printTrimExhausted("memory/core/LEARNINGS.md", size, candidates.length);
+    }
     return;
   }
 

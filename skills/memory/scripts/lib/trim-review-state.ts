@@ -300,7 +300,7 @@ export function collectTrimDestinations(root: string, dirs: string[]): Destinati
 /** Propose only. Failures in optional bookkeeping always expose normal review.
  * --reject uses the printed fingerprint, never a bare MEM key or stale line. */
 export function reviewProposals<T extends ReviewCandidate>(root: string, source: string, text: string,
-  candidates: T[], destinations: DestinationFile[]): T[] | null {
+  candidates: T[], destinations: DestinationFile[], onUnavailable?: () => void): T[] | null {
   const args = process.argv.slice(2);
   const value = (flag: string): string | undefined => {
     const index = args.indexOf(flag);
@@ -317,6 +317,7 @@ export function reviewProposals<T extends ReviewCandidate>(root: string, source:
   catch (e) {
     if (reject) throw e;
     console.log("previously rejected, unchanged: 0 (review fingerprint unavailable; review normally)");
+    onUnavailable?.();
     return candidates;
   }
   if (reject !== undefined) {

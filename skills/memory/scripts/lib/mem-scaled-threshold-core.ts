@@ -175,6 +175,17 @@ export function evaluateRegistry(text: string): RegistryThresholdResult {
     structuralExtraBytes: rowBudgetBytes - entryCount * REGISTRY_PER_ROW_BYTES, diagnostics };
 }
 
+/** Printed by discovery only, once nothing is left to review. A file within its
+ * threshold needs no line, so it returns without printing. */
+export function printTrimExhausted(source: string, result: ScaledThresholdResult, rejected: number): void {
+  if (!result.overCap) return;
+  console.log(
+    `trim exhausted: ${source} is ${result.sizeBytes}B, threshold ${result.threshold}B, ` +
+      `overage ${result.sizeBytes - result.threshold}B, previously rejected ${rejected}. ` +
+      `No automatic candidate is left; needs human review.`
+  );
+}
+
 export function evaluate(
   text: string,
   entryCount: number,
