@@ -144,3 +144,14 @@ test('long asterisk- and backtick-heavy text is processed in linear time', () =>
     assert.ok(performance.now() - start < 2000, `${JSON.stringify(unit)} took too long`)
   }
 })
+
+test('a repair does not suppress the table warning when the agent supplies blocks', async () => {
+  const { result, calls } = await callTool('send_message', {
+    text: '**Result**\n\n| a | b |\n| 1 | 2 |',
+    blocks: [{ type: 'divider' }],
+  })
+  const post = calls.find((c) => c.url.endsWith('/chat.postMessage'))
+  assert.match(post.body.text, /^\*Result\*/)
+  assert.equal(result.transformed.double_asterisk_bold_fixed, true)
+  assert.ok(result.warning_codes?.includes('ascii_table_in_text'))
+})
