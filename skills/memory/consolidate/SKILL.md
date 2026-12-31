@@ -173,7 +173,7 @@ Use the original marker date and the exact step label (`step 1`, `step 1b`, `ste
 }
 ```
 
-For a new file, `before` is `null`. Record every unresolved integrity/validation alarm in `validation.alarms`; a missing validation result or nonempty alarm list blocks the transaction. This field attests to the step-specific checks above; the helper additionally checks paths, marker/date/ancestry, baseline content/index conflicts, and Git whitespace errors. Do not clear alarms to obtain a commit. Steps 1–5d allow Markdown files in `core/`, `semantic/`, `episodic/`, `procedural/`, `daily/`, plus `TODAY.md`, `MEM_REGISTRY.md`, and `MEM_REGISTRY_ARCHIVE.md`, all under `memory/`. Step 7 accepts only deletions of `memory/daily/YYYY-MM-DD.md` or `weekly-YYYY-MM-DD.md` older than 30 days relative to both the cycle date and current UTC date. Traversal, symlinks, hardlinked targets (`lstat.nlink > 1`), non-files, and paths outside the allowlist fail closed. Writes and rollback restores use a new temporary file in the target directory followed by rename; they never overwrite an existing inode.
+For a new file, `before` is `null`. Record every unresolved integrity/validation alarm in `validation.alarms`; a missing validation result or nonempty alarm list blocks the transaction. This field attests to the step-specific checks above; the helper additionally checks paths, marker/date/ancestry, baseline content/index conflicts, and Git whitespace errors. Do not clear alarms to obtain a commit. Steps 1–5d allow Markdown files in `core/`, `semantic/`, `episodic/`, `procedural/`, `daily/`, plus `TODAY.md`, `MEM_REGISTRY.md`, and `MEM_REGISTRY_ARCHIVE.md`, all under `memory/`. `step 5b` also accepts a write of `memory/.semantic-review-state.json`, submitted only by `semantic-review.mjs`. Step 7 accepts only deletions of `memory/daily/YYYY-MM-DD.md` or `weekly-YYYY-MM-DD.md` older than 30 days relative to both the cycle date and current UTC date. Traversal, symlinks, hardlinked targets (`lstat.nlink > 1`), non-files, and paths outside the allowlist fail closed. Writes and rollback restores use a new temporary file in the target directory followed by rename; they never overwrite an existing inode.
 
 The helper uses the strict exact-path mode of `consolidation-commit.sh` (`--memory-only BRAIN_DIR YYYY-MM-DD BOUNDARY EXACT_MEMORY_PATH...`). It preserves unrelated staged and working changes, including other memory files, and never pushes. Target files must match committed baseline bytes and have no staged changes. A stale baseline is rejected except for an unchanged, already-committed retry, which leaves HEAD unchanged. Require exit 0 and verify the promoted content before continuing. On failure, stop and inspect; do not bypass the helper or automatically recover/restart. The start marker remains until final completion is verified and explicitly cleared by the existing completion step.
 
@@ -365,11 +365,13 @@ Submit UPDATE/DELETE/MERGE/split results within the **Mutation submission** allo
 
 #### Staleness Detection
 
-For each file in `memory/semantic/`:
+List the stale files from the brain root:
 
-1. **Check last modification** — run `git log -1 --format=%ai -- <file>` to get the last commit date touching that file.
-2. **Shallow clone guard** — if `git log` returns empty (no history available, common in shallow clones after re-clone), treat the file as stale and flag it for review. Do NOT auto-delete files with missing history — only flag them for manual assessment.
-3. **Flag as stale** if not modified in 30+ days (or if history is missing per step 2).
+```bash
+node "$CLAUDE_CONFIG_DIR/scripts/semantic-review.mjs" list .
+```
+
+Review each `stale` line. A file is stale when its last commit is 30+ days old or it has no Git history (`no git history`, common in shallow clones after re-clone), unless a KEEP recorded less than 30 days ago matches its current content. Do NOT auto-delete files with missing history — only flag them for manual assessment. A warning about a missing, broken or future-dated ledger means Git history alone decided; continue with the listed files. On a non-zero exit, stop and inspect.
 
 #### Actions on Stale Files
 
@@ -377,10 +379,18 @@ For each stale file, assess its content against current knowledge:
 
 | Condition | Action |
 |-----------|--------|
-| Content is still accurate and useful | **KEEP** — no change needed (reset staleness by noting "reviewed YYYY-MM-DD" in the report) |
+| Content is still accurate and useful | **KEEP** — leave the file unchanged and record the decision (see **Recording KEEP** below) |
 | Content is partially outdated | **UPDATE** — refresh outdated sections in-place, preserve accurate parts |
 | Content is fully outdated or superseded | **DELETE** — remove the file entirely |
 | Content overlaps significantly with another semantic file | **MERGE** — combine into one file, delete the redundant one |
+
+**Recording KEEP:** After all other step 5b manifests have succeeded, run once per kept file, with the cycle's original date:
+
+```bash
+node "$CLAUDE_CONFIG_DIR/scripts/semantic-review.mjs" keep . YYYY-MM-DD memory/semantic/<file>.md
+```
+
+Require exit 0 and copy the printed `- KEEP … (reviewed YYYY-MM-DD)` line into the report's `## Semantic Lifecycle` section. Do not edit the reviewed file to mark it. The script saves `memory/.semantic-review-state.json` through `consolidation-apply.sh` and commits it, so capture a fresh baseline for any later manifest and include the ledger in `filesChanged` when it changed. Never edit the ledger by hand.
 
 **Conservative approach:** When unsure whether content is still relevant, KEEP it. Only DELETE when the information is clearly wrong or obsolete. Prefer UPDATE over DELETE.
 

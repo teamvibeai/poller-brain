@@ -14,6 +14,8 @@ const sha = bytes => bytes === null ? null : createHash('sha256').update(bytes).
 const validDate = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
   Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value
 const stat = path => { try { return lstatSync(path) } catch (e) { if (e.code === 'ENOENT') return null; throw e } }
+// The only non-Markdown mutation: step 5b KEEP decisions (semantic-review.mjs).
+const REVIEW_LEDGER = 'memory/.semantic-review-state.json'
 let root, env, lock, indexLock, scratch
 let preserveState = false
 const success = []
@@ -27,8 +29,8 @@ function git(args, options = {}) {
 }
 const gitText = args => git(args).toString().trim()
 function safePath(path) {
-  if (typeof path !== 'string' || !/^memory\/(?:[\p{L}\p{N}_-][\p{L}\p{N}_. -]*\/)*[\p{L}\p{N}_-][\p{L}\p{N}_. -]*\.md$/u.test(path) ||
-      path.split('/').some(part => part === '.' || part === '..' || part.endsWith(' '))) fail(`unsafe memory path: ${path}`)
+  if (path !== REVIEW_LEDGER && (typeof path !== 'string' || !/^memory\/(?:[\p{L}\p{N}_-][\p{L}\p{N}_. -]*\/)*[\p{L}\p{N}_-][\p{L}\p{N}_. -]*\.md$/u.test(path) ||
+      path.split('/').some(part => part === '.' || part === '..' || part.endsWith(' ')))) fail(`unsafe memory path: ${path}`)
   const parts = path.split('/')
   let current = root
   for (const [i, part] of parts.entries()) {
@@ -185,6 +187,8 @@ try {
         const match = /^memory\/daily\/(?:weekly-)?(\d{4}-\d{2}-\d{2})\.md$/.exec(m.path)
         const today = new Date().toISOString().slice(0, 10)
         if (m.op !== 'delete' || !match || !validDate(match[1]) || Date.parse(date) - Date.parse(match[1]) <= 30 * 86400000 || Date.parse(today) - Date.parse(match[1]) <= 30 * 86400000) fail('unsafe step 7 retention mutation')
+      } else if (m.path === REVIEW_LEDGER) {
+        if (boundary !== 'step 5b' || m.op !== 'write') fail('review ledger accepts only step 5b writes')
       } else {
         if (!/^memory\/(?:TODAY\.md|MEM_REGISTRY(?:_ARCHIVE)?\.md|(?:core|semantic|episodic|procedural|daily)\/.+\.md)$/.test(m.path)) fail('path is not a Steps 1–5d output')
         if (m.op === 'delete' && m.path.startsWith('memory/daily/')) fail('daily log deletions require step 7 retention validation')
