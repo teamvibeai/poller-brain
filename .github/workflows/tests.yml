@@ -29,36 +29,9 @@ jobs:
           node-version: 22
 
       - name: Run *.test.mjs with node
-        shell: bash
         env:
           BG_TASK_TEST_SLOW: '0'
-        run: |
-          set -u
-          mapfile -t files < <(find mcp hooks skills scripts -type f \
-            \( -path '*/__tests__/*.test.mjs' -o -path 'skills/background-task/scripts/*.test.mjs' \) \
-            2>/dev/null | sort)
-          if [ "${#files[@]}" -eq 0 ]; then
-            echo "::error::no *.test.mjs files found"
-            exit 1
-          fi
-          failed=0
-          {
-            echo "| Test file | Result |"
-            echo "|---|---|"
-          } >> "$GITHUB_STEP_SUMMARY"
-          for f in "${files[@]}"; do
-            echo "::group::$f"
-            if node "$f"; then
-              echo "| $f | pass |" >> "$GITHUB_STEP_SUMMARY"
-            else
-              failed=1
-              echo "::error file=$f::test file failed"
-              echo "| $f | FAIL |" >> "$GITHUB_STEP_SUMMARY"
-            fi
-            echo "::endgroup::"
-          done
-          echo "${#files[@]} test files, failed=$failed"
-          exit "$failed"
+        run: node scripts/run-node-tests.mjs
 
       - name: Run MEM TypeScript suites
         shell: bash
