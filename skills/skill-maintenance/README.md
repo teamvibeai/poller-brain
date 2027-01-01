@@ -76,6 +76,42 @@ The wrapper does not edit `.gitignore` or stage files. Remove any legacy
 
 Git must preserve symlinks (`core.symlinks=true`); Windows is not supported.
 
+## Changing a vendored skill
+
+Do not write the new content with brain-write. It refuses
+`.claude/skills/<name>/...` for a vendored skill (`Symlink target paths are
+refused`) because `.claude/skills/<name>` is a symlink, and it refuses every
+symlink in a target path so that a write cannot be redirected elsewhere. It does
+not accept `.agents/skills/` paths either. Use one of these instead.
+
+**Change it at its source, then update.** Get the change merged into the source
+repository, on the `ref` recorded in `skills.lock.yaml`. Then run from the brain
+root, with `BRAIN_SKILLS` set as in [SKILL.md](SKILL.md):
+
+```bash
+npx tsx "$BRAIN_SKILLS" sync <name>
+npx tsx "$BRAIN_SKILLS" lint
+```
+
+Commit `.agents/skills/<name>`, the symlink and both locks together. `sync`
+installs from the recorded `ref`, so a tag or commit that has not moved brings no
+new content. It refuses if the vendored copy has local edits and no recorded
+upstream PR.
+
+**Keep an own copy under another name.** For each file of the vendored skill,
+write it to the new directory with brain-write, for example:
+
+```bash
+BRAIN_WRITE="$CLAUDE_CONFIG_DIR/skills/brain-write/scripts/brain-write.ts"
+npx tsx "$BRAIN_WRITE" .claude/skills/<new-name>/SKILL.md --from <edited-file>
+```
+
+In the copied `SKILL.md`, set `name:` to `<new-name>`, and update any paths that
+still point to the old name. Run `lint` and commit the new directory. The copy is
+a brain-own skill: `sync` does not update it. The vendored skill stays installed
+and the wrapper has no remove command, so write the two `description` fields so
+that it is clear which skill to use.
+
 ## JSON output
 
 Every command emits exactly one object on stdout; installer progress is captured.
@@ -191,23 +227,59 @@ mapping with nonempty string `name` and `description`. Referenced literal
 
 ## Offline tests
 
-Prime the external npm cache once before testing (this setup may use the npm
-registry; it is not part of the test suite):
+The suite needs Node and git. It needs no npm cache, registry access or other
+setup:
 
 ```bash
-DO_NOT_TRACK=1 DISABLE_TELEMETRY=1 npx -y skills@1.7.2 --version
 node --test skills/skill-maintenance/scripts/__tests__
 # Also supported:
 node --test skills/skill-maintenance/scripts/__tests__/*.test.mjs
 node --test mcp/__tests__/*.test.mjs
 ```
 
+Each test copies the fake installer
+[`scripts/__tests__/fixtures/npx.mjs`](scripts/__tests__/fixtures/npx.mjs) to a
+temporary `bin/npx` and puts that directory first on `PATH`. The fake checks the
+wrapper's exact `npx` arguments and telemetry variables, installs from a local
+git fixture and writes `skills-lock.json`. The suite therefore tests the wrapper,
+not the behaviour of the real skills CLI.
+
 Tests copy the JS-compatible TypeScript entrypoint to a temporary `.mjs` runner
 so no tsx download is needed. Node 25 needs the directory's `index.js` runner for
-an explicit directory argument. All fixtures live in temporary directories in
-this worktree and are removed afterward. Tests use the real cached pinned CLI,
-npm offline mode, a Node network-denial preload, git's file-only protocol guard,
-local git upstreams (remote-looking URLs are rewritten to file URLs), and a fake
-`gh` on PATH. No real GitHub repositories or network calls are used by tests.
+an explicit directory argument. All fixtures live under the system temporary
+directory and are removed afterward. Tests also use a Node network-denial preload,
+git's file-only protocol guard, local git upstreams (remote-looking URLs are
+rewritten to file URLs), and a fake `gh` on PATH. No real GitHub repositories or
+network calls are used by tests.
+
+## Optional check with the real CLI
+
+This is not part of the test suite or of CI. Run it when changing the pinned CLI
+version or how the wrapper calls it. `npx` downloads `skills@1.7.2` from the npm
+registry unless it is already cached. From the root of this repository:
+
+```bash
+(
+  set -e
+  export DO_NOT_TRACK=1 DISABLE_TELEMETRY=1
+  unset CLAUDE_CONFIG_DIR BRAIN_ROOT
+  repo=$PWD tmp=$(mktemp -d "${TMPDIR:-/tmp}/skills-smoke.XXXXXX")
+  git init -q -b main "$tmp/upstream"
+  mkdir "$tmp/upstream/demo"
+  printf -- '---\nname: demo\ndescription: Smoke test skill\n---\n' > "$tmp/upstream/demo/SKILL.md"
+  git -C "$tmp/upstream" add .
+  git -C "$tmp/upstream" -c user.name=Smoke -c user.email=smoke@example.test commit -qm initial
+  git init -q -b main "$tmp/brain"
+  mkdir -p "$tmp/brain/.claude/skills"
+  printf 'sources:\n  - %s\n' "$tmp/upstream" > "$tmp/brain/.claude/skills/allowlist.yaml"
+  cp "$repo/skills/skill-maintenance/scripts/brain-skills.ts" "$tmp/brain-skills.mjs"
+  cd "$tmp/brain"
+  node "$tmp/brain-skills.mjs" add "$tmp/upstream#demo"
+  node "$tmp/brain-skills.mjs" lint
+  echo "Temporary files: $tmp"
+)
+```
+
+Both commands should print `"ok":true`. This covers only a local-source install.
 
 CLI probe details: [docs/npx-skills-facts.md](docs/npx-skills-facts.md).

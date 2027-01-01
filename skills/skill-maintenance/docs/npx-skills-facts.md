@@ -32,7 +32,7 @@ accessing a server. The local-path and `file://` probes used their literal sourc
 | `add file:///upstream@v1 ...` | 1 | Treats `@v1` as part of repository URL; clone fails. |
 | `add file:///upstream --ref v1 ...` | 0 | **Silently ignores `--ref`**, returns `ref:null` and installs default branch content. |
 | `add https://fixture.invalid/upstream.git#v1 ...` (local rewrite) | 0 | Returns `ref:"v1"`, installs original tag content, records ref and path. |
-| `add https://fixture.invalid/upstream.git#<40-char-SHA> ...` (local rewrite; offline integration tests) | 0 | Installs exact commit even when newer commits/uncommitted files exist upstream. |
+| `add https://fixture.invalid/upstream.git#<40-char-SHA> ...` (local rewrite) | 0 | Installs exact commit even when newer commits/uncommitted files exist upstream. |
 
 Follow-up isolation check: the original observation of two trees after `add`
 included canonical cache state from other CLI operations. A fresh wrapper copy
@@ -42,8 +42,13 @@ both trees present. Those copy-mode observations are historical: the owner's
 2026-10-19 decision supersedes the previous ignore policy. The wrapper now uses
 default symlink mode, commits `.agents/skills/<name>` as canonical content and
 `.claude/skills/<name>` as a relative symlink. Claude Code discovery through that
-symlink was verified by the owner's headless probe that day. Current wrapper
-tests exercise the real pinned CLI's default symlink mode and copy fallback.
+symlink was verified by the owner's headless probe that day.
+
+Current wrapper tests do not run the real CLI. They put a fake `npx`
+([`fixtures/npx.mjs`](../scripts/__tests__/fixtures/npx.mjs)) first on `PATH`,
+which simulates the symlink and copy install modes. They check how the wrapper
+handles those results and are not evidence of CLI behaviour. To check against the
+real CLI, see the optional check in the [README](../README.md#optional-check-with-the-real-cli).
 
 ## Output and lock shapes
 
