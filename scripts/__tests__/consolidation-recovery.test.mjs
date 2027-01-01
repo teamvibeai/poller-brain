@@ -55,6 +55,23 @@ function brain(t, { start = true } = {}) {
   return { dir, git, write, commit, path, files, snapshot, recoveries }
 }
 
+// The parallel case failed once in CI with an unknown cause (#808), so a failure
+// must carry the evidence. Two "repair requested" lines in the repair log mean
+// that two repairs got past all checks.
+function assertOneRepair({ git, path, files, recoveries }, results) {
+  const report = [
+    ...results.map((r, i) => `session ${i + 1}: exit ${r.status}, signal ${r.signal}\n${r.stdout}${r.stderr}`),
+    `git log:\n${git(['log', '--format=%H %ct %s'])}`,
+    `git metadata: ${files().join(', ')}`,
+    `repair log:\n${existsSync(`${path}.repair.log`) ? readFileSync(`${path}.repair.log`, 'utf8') : '(none)'}`,
+  ].join('\n')
+  const output = results.map(r => r.stdout).join('')
+  assert.equal(output.match(/auto-recovery closed/g)?.length, 1, report)
+  assert.equal(recoveries().length, 1, report)
+  assert.equal(files().filter(name => name.endsWith('.broken')).length, 1, report)
+  assert.equal(output.match(/consolidation_marker: started/g)?.length, 1, report)
+}
+
 test('a crashed cycle with checkpoints is closed, audited, and a new one can start', t => {
   const { dir, git, commit, path, files, recoveries, write } = brain(t)
   const start = git(['rev-parse', 'HEAD'])
@@ -77,22 +94,37 @@ test('a crashed cycle with checkpoints is closed, audited, and a new one can sta
 
 test('two parallel sessions: exactly one repairs and at most one new cycle starts', async t => {
   for (let attempt = 0; attempt < 4; attempt++) {
-    const { dir, recoveries, files } = brain(t)
+    const b = brain(t)
     const session = () => new Promise((resolve, reject) => {
-      const child = spawn('bash', ['-c', 'bash "$0/maintenance-guard.sh" "$1" && bash "$0/consolidation-marker.sh" start "$1"', scripts, dir],
+      const child = spawn('bash', ['-c', 'bash "$0/maintenance-guard.sh" "$1" && bash "$0/consolidation-marker.sh" start "$1"', scripts, b.dir],
         { env: { ...process.env, ...isolated } })
       let stdout = ''
+      let stderr = ''
       child.stdout.on('data', chunk => { stdout += chunk })
+      child.stderr.on('data', chunk => { stderr += chunk })
       child.on('error', reject)
-      child.on('close', status => resolve({ status, stdout }))
+      child.on('close', (status, signal) => resolve({ status, signal, stdout, stderr }))
     })
-    const results = await Promise.all([session(), session()])
-    const output = results.map(r => r.stdout).join('')
-    assert.equal(output.match(/auto-recovery closed/g)?.length, 1, output)
-    assert.equal(recoveries().length, 1)
-    assert.equal(files().filter(name => name.endsWith('.broken')).length, 1)
-    assert.equal(output.match(/consolidation_marker: started/g)?.length, 1, output)
+    assertOneRepair(b, await Promise.all([session(), session()]))
   }
+})
+
+test('a failed parallel check reports both sessions, the history and the repair log', t => {
+  const b = brain(t)
+  const closed = guard(b.dir)
+  b.commit(`chore: consolidate memory recovery (${day()}) from ${'0'.repeat(40)}`)
+  const results = [
+    { status: closed.status, signal: null, stdout: `${closed.stdout}consolidation_marker: started\n`, stderr: '' },
+    { status: 7, signal: null, stdout: 'second stdout\n', stderr: 'second stderr\n' },
+  ]
+  assert.throws(() => assertOneRepair(b, results), ({ message, actual, expected }) => {
+    assert.deepEqual([actual, expected], [2, 1])
+    for (const part of ['session 1: exit 0', 'auto-recovery closed', 'session 2: exit 7',
+      'second stdout', 'second stderr', b.git(['log', '--format=%H %ct %s']), 'repair requested:']) {
+      assert.ok(message.includes(part), `missing ${part} in:\n${message}`)
+    }
+    return true
+  })
 })
 
 const refusals = [
