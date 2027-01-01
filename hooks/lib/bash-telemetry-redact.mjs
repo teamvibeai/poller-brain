@@ -198,11 +198,26 @@ function redactHeaders(words) {
   return safe;
 }
 
-function redactWord(word, knownTokens, nonsecretP) {
+// A password in URL userinfo carries no label. HTTP also accepts a token as the
+// bare username. Exclude '/' so each match attempt stays bounded.
+function urlCredential(word) {
+  for (const match of word.matchAll(/:\/\/([^\/\s?#]*)@/g)) {
+    const colon = match[1].indexOf(":");
+    const http = /https?$/i.test(word.slice(Math.max(0, match.index - 5), match.index));
+    if ((colon !== -1 || http) && !isEnvVarRef(match[1].slice(colon + 1))) return true;
+  }
+  return false;
+}
+
+function redactWord(word, knownTokens, nonsecretP, curl) {
   // A configured credential may be quote/backslash-split in the raw shell
   // spelling. Inspect decoded words and omit the WHOLE matching word.
   if (knownTokens.some(token => token && word.includes(token))) return MARKER;
   if (SIGNATURES.some(pattern => pattern.test(word))) return MARKER;
+  if (urlCredential(word)) return MARKER;
+  // curl also takes user:password@host without a scheme (URL or proxy).
+  const bare = curl && /^[^\s\/?#:@]*:([^\s\/?#]*)@/.exec(word);
+  if (bare && !isEnvVarRef(bare[1])) return MARKER;
   // Split the assignment name from its value before testing the name. Nested
   // greedy quantifiers here could make long key-like words stall the hook.
   for (const match of word.matchAll(/((?<![A-Za-z0-9_-])--[A-Za-z0-9_-]+|\b[A-Za-z0-9_]+)(?:\[[A-Za-z0-9_]+\])?\+?=/g)) {
@@ -243,13 +258,14 @@ export function redactSecrets(command, { knownTokens = [] } = {}) {
       changed = true;
       return MARKER + (separator ? ` ${separator} ` : "");
     }
+    const { curl } = shortOptionContext(words);
     const headers = redactHeaders(words);
     if (headers.length !== words.length || headers.some((word, i) => word !== words[i])) changed = true;
     const safe = headers.map((word, i) => {
       const nonsecretP = nonsecretPOptions.has(i);
       const shortValue = words[i - 1] === "-p" && (!nonsecretPOptions.has(i - 1) || mixedReference(word));
       const secretValue = credentials.has(i) || SECRET_FLAGS.has(words[i - 1]) || shortValue;
-      const redacted = secretValue && !isEnvVarRef(word) ? MARKER : redactWord(word, knownTokens, nonsecretP);
+      const redacted = secretValue && !isEnvVarRef(word) ? MARKER : redactWord(word, knownTokens, nonsecretP, curl);
       if (redacted !== word) changed = true;
       return redacted;
     });
