@@ -3,7 +3,8 @@
 The Bash PostToolUse hook attempts one `bash.command` event per call. It fails
 open silently and returns without waiting for HTTP. A shared tokenizer decodes
 shell words before redacting credential headers, secret assignments (including
-append and simple indexed forms), flags, token signatures, and the configured
+append and simple indexed forms), flags, token signatures, URL userinfo
+credentials, and the configured
 poller token. Unsupported syntax is represented by a redaction marker. Whole
 `$VAR` and `${VAR}` references contain names and can be retained.
 

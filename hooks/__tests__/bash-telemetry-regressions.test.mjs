@@ -270,6 +270,52 @@ test("#585 bracket cwd and benign commands survive telemetry preparation", () =>
   console.log(`#585 metadata checks=${checks + 1}`);
 });
 
+test("#585 URL credentials next to each allowed shape are redacted", () => {
+  let commands = 0;
+  const shapes = [
+    "git ls-files 'src/file[ab].ts'", "git log --format=%h -- src/file[ab].ts",
+    "npm run test -- --testPathPattern=hooks/lib/file[ab].mjs", "git log -p HEAD~1..HEAD", "git log -p",
+    "curl -p", "curl -p --proxy", "curl --proxy", "npm run test -- --passWithNoTests=true",
+  ];
+  for (const shape of shapes) {
+    for (const url of ["https://user:CanaryPw@example.invalid", "HTTP://CanaryToken@example.invalid",
+      "postgres://user:CanaryPw@db.invalid/app", "https://$REF:CanaryPw@example.invalid",
+      "https://user:${REF}CanaryTail@example.invalid"]) {
+      protectBoth(`${shape} ${url}`);
+      commands++;
+    }
+  }
+  for (const command of ["curl -p user:CanaryPw@example.invalid", "curl -puser:CanaryPw@example.invalid",
+    "curl -p --proxy user:CanaryPw@localhost:8080", "curl -p --proxy=user:CanaryPw@localhost:8080",
+    "curl -p -xuser:CanaryPw@localhost:8080", "curl -p --proxy=http://user:CanaryPw@localhost:8080",
+    "curl -p https://a.invalid,https://user:CanaryPw@b.invalid"]) {
+    protectBoth(command);
+    commands++;
+  }
+  for (const command of ["curl -p --proxy http://$USER:$REF@localhost:8080", "curl --proxy https://${REF}@example.invalid",
+    "curl -p --proxy user:$REF@localhost:8080", "git log -p HEAD && git fetch ssh://git@example.invalid/repo",
+    "curl -p https://example.invalid/@scope/name"]) {
+    assert.equal(redactSecrets(command), command);
+    commands++;
+  }
+  console.log(`#585 URL credential commands=${commands}`);
+});
+
+test("#585 redaction time grows no more than linearly", { timeout: 30000 }, () => {
+  const fastest = command => Math.min(...Array.from({ length: 3 }, () => {
+    const before = performance.now();
+    redactSecrets(command);
+    return performance.now() - before;
+  }));
+  for (const part of ["x ", "x;", "a[", "a=", "-p ", "://", "://a:", "http://a", "a:@", "file[ab].ts "]) {
+    const build = size => "curl " + part.repeat(Math.floor(size / part.length));
+    const small = fastest(build(32000)), large = fastest(build(256000));
+    // Eight times the input: linear is about 8x, quadratic about 64x. The
+    // 2ms floor keeps timer noise on very fast inputs from deciding.
+    assert.ok(large < 24 * Math.max(small, 2), `${JSON.stringify(part)}: ${small}ms -> ${large}ms`);
+  }
+});
+
 test("credential headers redact every scheme and the complete quoted/multiline value", () => {
   let checks = 0;
   for (const header of ["Authorization: Basic", "Authorization: token", "Authorization: CustomScheme",
