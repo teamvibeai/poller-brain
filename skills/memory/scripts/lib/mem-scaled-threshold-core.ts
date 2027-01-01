@@ -32,13 +32,9 @@
  * hook allowance would require a separate change to the trim writer's
  * hook contract to guarantee that every valid trim output fits.
  *
- * PREFERENCES.md deliberately has no scaled-threshold path here: unlike
- * LEARNINGS.md/MEM_REGISTRY.md it has no enforced entry format and no
- * existing parser (no reduction step has ever been built for it — see
- * SKILL.md Step 9b's "Tracking only for now" note), so there's nothing
- * reliable to count entries against yet. It keeps its flat 5000B
- * tracking-only threshold unchanged; revisit once a real over-threshold
- * brain and an entry-format convention exist to calibrate against.
+ * PREFERENCES.md uses the same evaluate() with its own entry counter below. It is
+ * advisory only: preferences come from people, so there is no reduction step, and
+ * over the threshold means "review with the owner of the brain", not "trim".
  */
 
 import { MEM_ID_PATTERN } from "./mem-id.js";
@@ -69,6 +65,46 @@ export const LEARNINGS_OVERHEAD_BYTES = 300;
  * that. 150 was checked against the same sample and stays correctly OVER (threshold
  * 300+84*150=12900 < 24110). */
 export const LEARNINGS_PER_ENTRY_BYTES = 150;
+
+/** Same values as LEARNINGS.md: one short prefix plus one sentence per entry. They
+ * were chosen for parity, not measured on preference files. The threshold is
+ * advisory only, so recalibrating them changes nothing but the warning. */
+export const PREFERENCES_OVERHEAD_BYTES = 300;
+export const PREFERENCES_PER_ENTRY_BYTES = 150;
+
+/**
+ * Count preference entries: every top-level list item (`-`, `*`, `+`, `1.`), plus
+ * every `##`-`######` section that has text but no top-level list item of its own.
+ * Category headings therefore do not swallow their bullets, unlike the LEARNINGS
+ * parser. Nested items, the `#` title and its intro, fenced code and HTML comments
+ * are not counted.
+ */
+export function countPreferencesEntries(text: string): number {
+  const visible = text
+    .replace(/^\uFEFF/, "")
+    .replace(/^ {0,3}<!--[\s\S]*?(?:-->|(?![\s\S]))/gm, "")
+    .replace(/^ {0,3}(`{3,}|~{3,})[\s\S]*?(?:^ {0,3}\1[`~]*[ \t]*\r?$|(?![\s\S]))/gm, "");
+  let count = 0;
+  let proseSection = false; // inside a ##+ section that has text but no list item yet
+  let inSection = false;
+  let sectionHasItem = false;
+  for (const line of visible.split("\n")) {
+    const heading = /^(#{1,6})(?:\s|$)/.exec(line);
+    if (heading) {
+      if (proseSection) count++;
+      inSection = heading[1].length > 1;
+      proseSection = false;
+      sectionHasItem = false;
+    } else if (/^(?:[-*+]|\d+[.)])[ \t]+\S/.test(line)) {
+      count++;
+      sectionHasItem = true;
+      proseSection = false;
+    } else if (inSection && !sectionHasItem && line.trim() !== "" && !/^(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
+      proseSection = true;
+    }
+  }
+  return proseSection ? count + 1 : count;
+}
 
 // Module-scoped with /g — safe with .match() (used below, resets per call) but stateful
 // (lastIndex) if ever called with .test() instead. Keep call sites on .match()/matchAll();

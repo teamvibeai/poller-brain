@@ -775,7 +775,7 @@ Measure sizes of key memory files and include a `## Memory Metrics` section in t
 - `CLAUDE.md`, `memory/SUMMARY.md`, `memory/TODAY.md`, `memory/MEM_REGISTRY.md`
 - `memory/core/LEARNINGS.md`, `memory/core/PREFERENCES.md`, `memory/core/MISTAKES.md`
 
-For `LEARNINGS.md` and `MEM_REGISTRY.md`, don't compare the size against a flat number — run the scaled-threshold script instead (see **Scaled thresholds** below) and use its printed `threshold` value in the table.
+For `LEARNINGS.md`, `MEM_REGISTRY.md` and `PREFERENCES.md`, don't compare the size against a flat number — run the scaled-threshold script instead (see **Scaled thresholds** below) and use its printed `threshold` value in the table.
 
 **Include this table in the markdown report:**
 ```markdown
@@ -786,7 +786,7 @@ For `LEARNINGS.md` and `MEM_REGISTRY.md`, don't compare the size against a flat 
 | SUMMARY.md | 4200 | 9000 | :white_check_mark: |
 | LEARNINGS.md | 3100 | 5000 (scaled, 7 entries) | :white_check_mark: |
 | MEM_REGISTRY.md | 800 | 5000 (scaled, 3 rows) | :white_check_mark: |
-| PREFERENCES.md | 2100 | 5000 | :white_check_mark: |
+| PREFERENCES.md | 2100 | 5000 (scaled, 12 entries) | :white_check_mark: |
 | MISTAKES.md | 3400 | 5000 | :white_check_mark: |
 | TODAY.md | 1100 | — | — |
 ```
@@ -796,24 +796,26 @@ For `LEARNINGS.md` and `MEM_REGISTRY.md`, don't compare the size against a flat 
 - `SUMMARY.md` > 9000 — risk: context bloat
 - `LEARNINGS.md` — risk: too many rules to follow (reduction paths: Step 5c archival, Step 5d promoted-bullet trim)
 - `MEM_REGISTRY.md` — risk: registry too large (archive REMOVED entries, trim promoted ACTIVE rows)
-- `PREFERENCES.md` > 5000 — risk: preference set too large to track reliably. Same 5000B convention originally shared with LEARNINGS.md/MEM_REGISTRY.md, added `teamvibeai/poller-brain#300` — previously untracked, meaning a brain could accumulate an unbounded PREFERENCES.md with no signal in this report. **Tracking only for now**: flag :warning: when exceeded, but there is no dedicated preferences reduction step yet (Step 9f handles MISTAKES.md). Measure the overage and flag this base-brain capability gap in `processImprovements` (Step 11) for review; preserve live preferences when no safe action exists. A preferences reducer remains a separate follow-up. **Deliberately stays on the flat 5000B cap** (not scaled like its two siblings below) — PREFERENCES.md has no enforced entry format and no existing parser, so there's nothing reliable to scale against yet; revisit once a reduction mechanism exists.
+- `PREFERENCES.md` over its scaled threshold (see below) — risk: preference entries too long to track reliably. This is advisory: it means **review with the owner of the brain**, not "trim". Preferences come from people, so there is no reduction step; never trim, rewrite, merge or relocate them because of this warning. Flag :warning:, report size, entry count and threshold, and record the owner review as the recommendation in `processImprovements` (Step 11).
 - `MISTAKES.md` > 5000 — risk: staging area grows unbounded and stops being a scannable to-do list. Added `teamvibeai/poller-brain#328` — the existing consolidate Step 5 ("Promote Mistakes") was meant to cover this via a `status:` lifecycle but never fires on any brain, so this file had no reduction path at all before now (Step 5's dead trigger is tracked separately, not fixed here). Reduction path: Step 9f, but 9f only reaches entries that demonstrably cite a promotion elsewhere — a brain over cap with no such citations stays over cap with no further action available; flag it in `processImprovements` (Step 11) rather than treat the :warning: as self-resolving. **Stays on the flat 5000B cap** (not scaled like LEARNINGS.md/MEM_REGISTRY.md below) — Step 9f actively archives/points resolved entries out rather than only ever growing, so the lifecycle-append-only argument for scaling doesn't apply here.
 
-**Scaled thresholds for `LEARNINGS.md` / `MEM_REGISTRY.md`** (`teamvibeai/poller-brain#324`, `teamvibeai/poller-brain#300`): both files are lifecycle-append-only in practice — a mature, `ACTIVE`-heavy brain's row/entry count only grows, since the reduction gates (Step 5c/5d/9d/9e) only ever touch `OBSOLETE`/`REMOVED`-keyed or demonstrably-duplicated content, never live `ACTIVE` narrative. A flat 5000B cap on such a file isn't a "trim harder" signal, it's mathematically unreachable past a certain row/entry count — verified on `teamvibeai/poller-brain#324`: 58 registry rows × 85B (shortest real row) + 231B overhead = 5161B, already over cap with every row at its practical minimum. Run:
+**Scaled thresholds for `LEARNINGS.md` / `MEM_REGISTRY.md` / `PREFERENCES.md`** (`teamvibeai/poller-brain#324`, `teamvibeai/poller-brain#300`): the first two files are lifecycle-append-only in practice — a mature, `ACTIVE`-heavy brain's row/entry count only grows, since the reduction gates (Step 5c/5d/9d/9e) only ever touch `OBSOLETE`/`REMOVED`-keyed or demonstrably-duplicated content, never live `ACTIVE` narrative. A flat 5000B cap on such a file isn't a "trim harder" signal, it's mathematically unreachable past a certain row/entry count — verified on `teamvibeai/poller-brain#324`: 58 registry rows × 85B (shortest real row) + 231B overhead = 5161B, already over cap with every row at its practical minimum. Run:
 
 ```bash
 npx tsx "$CLAUDE_CONFIG_DIR/skills/memory/scripts/mem-scaled-threshold.ts" --mode registry
 npx tsx "$CLAUDE_CONFIG_DIR/skills/memory/scripts/mem-scaled-threshold.ts" --mode learnings
+npx tsx "$CLAUDE_CONFIG_DIR/skills/memory/scripts/mem-scaled-threshold.ts" --mode preferences
 ```
 
 Each prints UTF-8 size, row/entry count, threshold and a final JSON result. A file warns only when `sizeBytes > threshold`; equality is OK. The 5000B floor keeps small/young brains from receiving an artificially tight cap.
 
 - **LEARNINGS.md:** `threshold = max(5000, 300 + entries × 150)` (unchanged).
+- **PREFERENCES.md** (advisory only): `threshold = max(5000, 300 + entries × 150)`. An entry is a top-level list item, or a `##`+ section that has text but no list item.
 - **MEM_REGISTRY.md** (`teamvibeai/poller-brain#536`): `threshold = max(5000, 300 + Σ rowBudget)`. Each row gets `max(150, pointerRowBytes)` for a recognized trim pointer, otherwise 150B. Pointer bytes include the complete ID (legacy `MEM-<n>` or dated `MEM-YYYY-MM-DD-HHMMSS-<uuid>`), preserved Status/Created cells, separators/newline, path, line digits where emitted, and hook label. Four-column rows have `see <file>.md — <hook>` in Description; five-column rows also have the **same** `<file>.md:<line>` in Obsoleted, so both path occurrences count. Parsing shares the trim writer's escaped-pipe handling; Unicode paths/labels are measured in UTF-8 bytes. Legacy ` - ` pointers are also recognized. The CLI reports `activeRows` (parsed rows whose Status is `ACTIVE`), `activePointerRows` (those that are recognized pointers), `pointerRows`, `nonPointerRows`, `rowBudgetBytes`, `structuralExtraBytes` above 150B/row, and line-numbered `diagnostics` for malformed rows/pointers that receive only 150B.
 
 The registry budget covers the current trim writer's full pointer output, including long paths and heading hooks. **Hooks currently have no length limit**, so a fixed healthy-hook allowance cannot guarantee that valid trim output fits. Consequently pointer-label verbosity is not a warning signal under this policy; non-pointer narrative rows still get only 150B, and non-row prose gets only the fixed 300B overhead allowance. Large policy sections or a verbose untrimmed remainder can therefore still warn even after a successful trim. A fixed hook allowance would need a separate bounded-hook policy in the writer; no hook condensation or registry migration is required here.
 
-Use this CLI's printed `threshold` and `overCap` everywhere this skill compares LEARNINGS.md/MEM_REGISTRY.md against "the cap" (this table, Step 5c preflight, Step 5d/9d/9e triggers). Do not reconstruct the old `300 + rows × 150` registry cap. Rerun after Step 9d/9e and record pre/post size and threshold: removing rows can lower the threshold faster than file size. See `lib/mem-scaled-threshold-core.ts` for the shared evaluator and constants. PREFERENCES.md and MISTAKES.md retain their flat 5000B policies.
+Use this CLI's printed `threshold` and `overCap` everywhere this skill compares LEARNINGS.md/MEM_REGISTRY.md against "the cap" (this table, Step 5c preflight, Step 5d/9d/9e triggers). Do not reconstruct the old `300 + rows × 150` registry cap. Rerun after Step 9d/9e and record pre/post size and threshold: removing rows can lower the threshold faster than file size. See `lib/mem-scaled-threshold-core.ts` for the shared evaluator and constants. Use the printed `threshold` and `overCap` for PREFERENCES.md in this table too; over it means review with the owner of the brain, not trim. MISTAKES.md retains its flat 5000B policy.
 
 Step 9b measurements and warnings remain required even when Step 6 or 9c candidate discovery is deferred. Keep the measured overage and human-review flag visible; deferral is not a healthy size result.
 
