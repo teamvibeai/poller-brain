@@ -111,6 +111,28 @@ test('a failing file fails the run, the rest still run and failures are listed a
   assert.match(rows, /\| hooks\/__tests__\/c-pass\.test\.mjs \| pass \|/);
 });
 
+test('the annotation of a failed file names the cause', t => {
+  const filler = "for (let i = 0; i < 50; i++) console.log('noise ' + i);\n";
+  const root = tree(t, {
+    'hooks/__tests__/spec.test.mjs': `import test from 'node:test';
+import assert from 'node:assert/strict';
+test('broken case', () => assert.fail('100% wrong'));
+${filler}`,
+    // Node 22 reports TAP when the output is not a terminal.
+    'hooks/__tests__/tap.test.mjs': `console.log('not ok 1 - tap case\\n  ---\\n  error: tap reason\\n  ...');
+${filler}process.exit(1);\n`,
+    'hooks/__tests__/plain.test.mjs': `${filler}console.log('last words'); process.exit(1);\n`,
+  });
+
+  const { status, out } = run(root, { GITHUB_ACTIONS: 'true' });
+  assert.equal(status, 1, out);
+  const annotation = name => out.split('\n').find(line => line.startsWith(`::error file=hooks/__tests__/${name}.test.mjs::`));
+  assert.match(annotation('spec'), /broken case.*100%25 wrong/);
+  assert.match(annotation('tap'), /::test file failed%0Anot ok 1 - tap case%0A  ---%0A  error: tap reason%0A  \.\.\.$/);
+  assert.match(annotation('plain'), /noise 49%0Alast words$/);
+  assert.doesNotMatch(annotation('plain'), /noise 0%0A/);
+});
+
 test('fails when it finds no file', t => {
   const { status, out } = run(tree(t, { 'hooks/readme.md': '' }));
   assert.equal(status, 1, out);

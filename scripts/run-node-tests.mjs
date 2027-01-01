@@ -49,11 +49,31 @@ function run(file) {
   });
 }
 
+// The part of a failed file's output that names the cause: the failed TAP blocks
+// (Node 22), the spec reporter's summary, or else the last lines. It goes into the
+// annotation, which can be read without the job log.
+function cause(output) {
+  const lines = output.trimEnd().split('\n');
+  let inside = false;
+  const tap = lines.filter(line => {
+    inside ||= /^\s*not ok \d/.test(line);
+    const keep = inside;
+    if (/^\s*\.\.\.$/.test(line)) inside = false;
+    return keep;
+  });
+  const spec = lines.findIndex(line => line.startsWith('✖ failing tests:'));
+  const picked = tap.length > 0 ? tap : spec >= 0 ? lines.slice(spec) : lines.slice(-20);
+  return picked.join('\n').slice(0, 3000);
+}
+
+// Workflow commands take one line; these are the escapes GitHub decodes.
+const escape = text => text.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+
 function report({ file, passed, output }) {
   let text = github ? `::group::${file}\n` : `=== ${file}\n`;
   text += output;
   if (!text.endsWith('\n')) text += '\n';
-  if (!passed) text += github ? `::error file=${file}::test file failed\n` : `FAIL ${file}\n`;
+  if (!passed) text += github ? `::error file=${file}::${escape(`test file failed\n${cause(output)}`)}\n` : `FAIL ${file}\n`;
   if (github) text += '::endgroup::\n';
   process.stdout.write(text);
 }
