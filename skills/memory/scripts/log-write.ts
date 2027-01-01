@@ -17,6 +17,7 @@
 import * as fs from "fs";
 import { brainPath } from "./lib/brain-root.js";
 import { computeRollover, todayMdCapMessage } from "./lib/today-md-core.js";
+import { recordWrite } from "./lib/write-log.js";
 
 const TODAY_PATH = brainPath("memory/TODAY.md");
 
@@ -37,7 +38,9 @@ function ensureToday(): void {
   }
 }
 
-function main(): void {
+type Outcome = Parameters<typeof recordWrite>[1];
+
+function main(): Outcome {
   const content = process.argv.slice(2).join(" ").trim();
 
   if (!content) {
@@ -46,7 +49,8 @@ function main(): void {
     console.error("Examples:");
     console.error('  npx tsx log-write.ts "project: staging database resets every Sunday"');
     console.error('  npx tsx log-write.ts "finding: deploy requires SSO login first"');
-    process.exit(1);
+    process.exitCode = 1;
+    return "error";
   }
 
   if (fs.existsSync(TODAY_PATH)) {
@@ -54,7 +58,7 @@ function main(): void {
     if (message) {
       console.error(message);
       process.exitCode = 2;
-      return;
+      return "refused_cap";
     }
   }
 
@@ -64,6 +68,13 @@ function main(): void {
   fs.appendFileSync(TODAY_PATH, `- [${timestamp}] ${content}\n`);
 
   console.log(`Logged to ${TODAY_PATH}`);
+  return "written";
 }
 
-main();
+// `finally` records a thrown failure too, without catching or altering it.
+let outcome: Outcome = "error";
+try {
+  outcome = main();
+} finally {
+  recordWrite("log", outcome);
+}
