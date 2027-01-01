@@ -221,3 +221,117 @@ test('the documented pull request example works', async (t) => {
   assert.equal((await send('Please review PR #12: https://github.com/example-org/example-repo/pull/12')).ok, true)
   assert.equal((await send('Please review <https://github.com/example-org/example-repo/pull/12|PR #12>')).ok, true)
 })
+
+const plain = (text) => ({ type: 'plain_text', text })
+const mrkdwn = (text) => ({ type: 'mrkdwn', text })
+const rich = (...elements) => ({ type: 'rich_text', elements })
+const richSection = (...elements) => ({ type: 'rich_text_section', elements })
+const run = (text) => ({ type: 'text', text })
+
+const BLOCK_TYPES = {
+  'section text': (text) => ({ type: 'section', text: mrkdwn(text) }),
+  'section fields': (text) => ({ type: 'section', fields: [mrkdwn('one'), mrkdwn(text)] }),
+  header: (text) => ({ type: 'header', text: plain(text) }),
+  context: (text) => ({ type: 'context', elements: [{ type: 'image', image_url: 'https://example.com/i.png', alt_text: 'icon' }, mrkdwn(text)] }),
+  'rich text section': (text) => rich(richSection(run(text))),
+  'rich text quote': (text) => rich({ type: 'rich_text_quote', elements: [run(text)] }),
+  'rich text preformatted': (text) => rich({ type: 'rich_text_preformatted', elements: [run(text)] }),
+  'rich text list': (text) => rich({ type: 'rich_text_list', style: 'bullet', elements: [richSection(run(text))] }),
+  'rich text link label': (text) => rich(richSection({ type: 'link', url: 'https://example.org/', text })),
+}
+
+for (const [name, block] of Object.entries(BLOCK_TYPES)) {
+  for (const check of ['forbid_regex', 'require_regex_when']) {
+    for (const level of ['warn', 'block']) {
+      test(`${check} finds a violation in ${name} with level ${level}`, async (t) => {
+        const { send, calls } = fixture(t, [rule(CASES[check].check, { level })])
+
+        const passed = await send('hello', { blocks: [block(CASES[check].good)] })
+        assert.equal(passed.ok, true)
+        assert.equal(passed.warning_codes, undefined)
+
+        calls.length = 0
+        const failed = await send('hello', { blocks: [block(CASES[check].bad)] })
+        assert.deepEqual(failed.warning_codes, ['send_rule_failed'])
+        assert.equal(failed.error, level === 'block' ? 'send_rule_blocked' : undefined)
+        assert.equal(posts(calls), level === 'block' ? 0 : 1)
+        if (level === 'block') assert.equal(calls.length, 0)
+      })
+    }
+  }
+}
+
+test('a rich text link counts as its address and keeps the sentence readable', async (t) => {
+  const skill = readFileSync(new URL('../../skills/slack/SKILL.md', import.meta.url), 'utf8')
+  const example = skill.split('#### Send rules checked by code')[1].split('```json\n')[1].split('```')[0]
+  const { send } = fixture(t, example)
+  const url = 'https://github.com/example-org/example-repo/pull/12'
+  const blocks = (link) => [rich(richSection(run('Please review '), link, run(' today')))]
+
+  assert.equal((await send('Review', { blocks: blocks({ type: 'link', url, text: 'PR #12' }) })).ok, true)
+  assert.equal((await send('Please review PR #12', { blocks: blocks({ type: 'link', url }) })).ok, true)
+  const wrong = await send('Review', { blocks: blocks({ type: 'link', url: 'https://example.com/', text: 'PR #12' }) })
+  assert.equal(wrong.error, 'send_rule_blocked')
+  const split = await send('Review', { blocks: [rich(richSection(run('PR '), { type: 'link', url: 'https://example.com/', text: '#12' }))] })
+  assert.equal(split.error, 'send_rule_blocked')
+})
+
+test('mentions in rich text are checked in their text form', async (t) => {
+  const { send } = fixture(t, [rule({ forbid_regex: '<!channel>' }, { level: 'block' })])
+  const result = await send('hello', { blocks: [rich(richSection({ type: 'broadcast', range: 'channel' }))] })
+  assert.equal(result.error, 'send_rule_blocked')
+})
+
+test('hidden parts, unknown and malformed blocks are ignored', async (t) => {
+  const { send, calls } = fixture(t, [rule({ forbid_regex: 'secret|undefined|object' }, { level: 'block' })])
+  const button = { type: 'button', text: plain('secret'), action_id: 'secret', value: 'secret' }
+  const blocks = [
+    {},
+    { type: 'secret_block', text: mrkdwn('secret') },
+    { type: 'markdown', text: 'secret' },
+    { type: 'section', block_id: 'secret', accessory: button },
+    { type: 'section', text: 'secret', fields: 'secret' },
+    { type: 'section', text: { type: 'mrkdwn', text: { nested: 'secret' } }, fields: [null, 7] },
+    { type: 'header' },
+    { type: 'context', elements: { text: 'secret' } },
+    { type: 'context', elements: [null, { type: 'image', alt_text: 'secret' }] },
+    { type: 'actions', elements: [button] },
+    rich(null, { type: 'rich_text_section' }, { type: 'rich_text_list', elements: [null] }),
+    rich(richSection(null, { type: 'text' }, { type: 'link' }, { type: 'user' }, { type: 'emoji' }, { type: 'date' })),
+    { type: 'rich_text', elements: 'secret' },
+  ]
+  const result = await send('hello', { blocks })
+  assert.equal(result.ok, true)
+  assert.equal(result.warning_codes, undefined)
+  assert.equal(posts(calls), 1)
+})
+
+test('a rule broken by text and blocks is reported once', async (t) => {
+  const { send } = fixture(t, [rule({ forbid_regex: 'secret' })])
+  const result = await send('secret', { blocks: [BLOCK_TYPES.header('secret'), BLOCK_TYPES.context('secret')] })
+  assert.deepEqual(result.warnings[0].rules, [{ id: 'r1', message: 'Invented rule text.' }])
+})
+
+test('max_length ignores blocks', async (t) => {
+  const { send } = fixture(t, [rule({ max_length: 5 }, { level: 'block' })])
+  const result = await send('12345', { blocks: [BLOCK_TYPES['section text']('a much longer block text')] })
+  assert.equal(result.ok, true)
+  assert.equal(result.warning_codes, undefined)
+})
+
+for (const level of ['warn', 'block']) {
+  test(`dry_run shows the result of a ${level} rule broken in blocks`, async (t) => {
+    const { send, calls } = fixture(t, [rule({ forbid_regex: 'secret' }, { level })])
+    const preview = await send('hello', { blocks: [BLOCK_TYPES.header('secret')], dry_run: true })
+    assert.deepEqual(preview.warning_codes, ['send_rule_failed'])
+    assert.equal(preview.would_be_blocked, level === 'block' ? true : undefined)
+    assert.equal(calls.length, 0)
+  })
+}
+
+test('without the file blocks are sent unchanged', async (t) => {
+  const { send, calls } = fixture(t)
+  const result = await send('hello', { blocks: [BLOCK_TYPES.header('secret')] })
+  assert.deepEqual(result, { ok: true, ts: '1000.0002', isError: false })
+  assert.equal(posts(calls), 1)
+})

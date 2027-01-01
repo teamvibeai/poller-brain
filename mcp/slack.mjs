@@ -1387,7 +1387,7 @@ async function handleTool(name, args) {
         const preflight = buildSendPreflight(args, body, { thread_ts, hasModals, transformed })
         const warnings = [recentSends.check(sent)].filter(Boolean)
         if (!preflight.suppressed) {
-          const rules = checkSendRules(text, { brainPath: process.env.POLLER_BRAIN_PATH || process.cwd() })
+          const rules = checkSendRules(text, { brainPath: process.env.POLLER_BRAIN_PATH || process.cwd(), blocks: args.blocks })
           if (rules.blocked) preflight.would_be_blocked = true
           warnings.push(...rules.warnings)
         }
@@ -1397,12 +1397,12 @@ async function handleTool(name, args) {
         }
         return preflight
       }
-      // The brain's own rules, checked on the repaired text before any request.
-      const rules = checkSendRules(text, { brainPath: process.env.POLLER_BRAIN_PATH || process.cwd() })
+      // The brain's own rules, checked on the repaired text and the caller's blocks before any request.
+      const rules = checkSendRules(text, { brainPath: process.env.POLLER_BRAIN_PATH || process.cwd(), blocks: args.blocks })
       if (rules.blocked) {
         const error = new Error('send_rule_blocked')
         error.sendRuleFailure = {
-          detail: 'Nothing was sent. Change the text so that it meets the rules, then call send_message again.',
+          detail: 'Nothing was sent. Change the text or blocks so that they meet the rules, then call send_message again.',
           rules: rules.failed,
           warning_codes: rules.warnings.map((w) => w.code),
           warnings: rules.warnings,
