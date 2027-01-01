@@ -113,6 +113,8 @@ export function simpleCommands(input, { allowEnvReferences = false, stripSudo = 
     } else if ("&;|\n".includes(ch)) {
       finishWord();
       let separator = ch;
+      // Every operator needs a command on its left; only a newline may be blank.
+      if (!words.length && ch !== "\n") return [];
       if ("&|".includes(ch)) {
         // Join logical continuations before recognizing a paired operator.
         // Look ahead only here: quotes and physical comment endings retain
@@ -121,6 +123,8 @@ export function simpleCommands(input, { allowEnvReferences = false, stripSudo = 
         if (input[next] === ch) {
           separator += ch;
           i = next;
+        } else if (ch === "|" && input[next] === "&") {
+          i = next; // |& is one pipe operator; report it as "|".
         }
       }
       // Empty boundaries (including continuation newlines/comments) keep adjacency.
@@ -135,6 +139,8 @@ export function simpleCommands(input, { allowEnvReferences = false, stripSudo = 
   }
   finishWord();
   if (words.length) commands.push({ words, separator: "" });
+  // A trailing pipe or logical operator still needs a command on its right.
+  else if (["|", "||", "&&"].includes(commands.at(-1)?.separator)) return [];
   // Support the existing literal `sudo command ...` forms, without guessing options.
   return commands.map(({ words, separator }) => ({
     words: stripSudo && words[0] === "sudo" ? words.slice(1) : words,
