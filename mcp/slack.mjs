@@ -20,6 +20,7 @@
 import { createInterface } from 'readline'
 import { boundResult } from './lib/bound-result.mjs'
 import { createRecentSends } from './lib/recent-sends.mjs'
+import { checkSendRules } from './lib/send-rules.mjs'
 import { validateArgs } from './lib/validate-args.mjs'
 import { validateModalViews } from './lib/validate-modal-views.mjs'
 
@@ -724,7 +725,7 @@ function buildSendPayload(args, { hasModals = false } = {}) {
     transformed = transformed ? { ...repaired, ...transformed } : repaired
   }
 
-  return { blocks, effectiveText, transformed, tableWarning, agentSuppliedBlocks }
+  return { text, blocks, effectiveText, transformed, tableWarning, agentSuppliedBlocks }
 }
 
 // Wrapper preflight only: no API calls, modal IDs, or delivery guarantees.
@@ -1365,7 +1366,7 @@ async function handleTool(name, args) {
       // Everything else keeps the exact prior behavior (fleet-safety: agents
       // that already send blocks+text are untouched). Branch logic lives in the
       // pure buildSendPayload() (unit-tested, no I/O).
-      const { blocks, effectiveText, transformed, tableWarning } = buildSendPayload(args, {
+      const { text, blocks, effectiveText, transformed, tableWarning } = buildSendPayload(args, {
         hasModals: Boolean(hasModals),
       })
 
@@ -1384,12 +1385,29 @@ async function handleTool(name, args) {
       const sent = { channel, threadTs: thread_ts, text: args.text, blocks: args.blocks }
       if (args.dry_run === true) {
         const preflight = buildSendPreflight(args, body, { thread_ts, hasModals, transformed })
-        const duplicate = recentSends.check(sent)
-        if (duplicate) {
-          preflight.warning_codes = [duplicate.code]
-          preflight.warnings = [duplicate]
+        const warnings = [recentSends.check(sent)].filter(Boolean)
+        if (!preflight.suppressed) {
+          const rules = checkSendRules(text, { brainPath: process.env.POLLER_BRAIN_PATH || process.cwd() })
+          if (rules.blocked) preflight.would_be_blocked = true
+          warnings.push(...rules.warnings)
+        }
+        if (warnings.length) {
+          preflight.warning_codes = warnings.map((w) => w.code)
+          preflight.warnings = warnings
         }
         return preflight
+      }
+      // The brain's own rules, checked on the repaired text before any request.
+      const rules = checkSendRules(text, { brainPath: process.env.POLLER_BRAIN_PATH || process.cwd() })
+      if (rules.blocked) {
+        const error = new Error('send_rule_blocked')
+        error.sendRuleFailure = {
+          detail: 'Nothing was sent. Change the text so that it meets the rules, then call send_message again.',
+          rules: rules.failed,
+          warning_codes: rules.warnings.map((w) => w.code),
+          warnings: rules.warnings,
+        }
+        throw error
       }
       const result = await slackApi('chat.postMessage', body)
       // Recorded before the modal steps: the message is posted even if they fail.
@@ -1475,7 +1493,7 @@ async function handleTool(name, args) {
       // and suppresses the #224 table warning (the table was handled); the
       // opt-out/passthrough branch keeps the table warning. missing_recipient_tag
       // is an orthogonal concern and applies to both.
-      const warnings = [duplicateWarning, warning, overrideWarning]
+      const warnings = [...rules.warnings, duplicateWarning, warning, overrideWarning]
       if (!transformed?.table_moved_to && tableWarning) warnings.push(tableWarning)
       return buildSendResponse({ ts: result.ts, transformed, warnings })
     }
@@ -2038,6 +2056,7 @@ async function handleRequest(req) {
           error: e.slackDeleteCode || e.message,
           ...(e.slackDeleteCode ? { detail: e.message } : {}),
           ...e.slackModalFailure,
+          ...e.sendRuleFailure,
         }
         const result = name === 'delete_message'
           ? buildDeleteResponse(e.slackDeleteAudit || createDeleteAudit(args, 'invalid_arguments'), failure)
