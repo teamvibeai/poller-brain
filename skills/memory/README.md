@@ -37,6 +37,8 @@ HTML blocks, and the independent raw veto.
 `scripts/mem-active-count.mjs` prints how the number of unique ACTIVE MEM keys
 changed since the previous completed consolidation (or between `--from` and
 `--to` revisions). Consolidation Step 9a copies the line into its local report.
+With `--json` it prints only the numbers, which Step 12 copies into the JSON
+report as the optional `memActiveChange` field.
 It changes no entry and sets no reduction target.
 
 Trade-offs of counting only:

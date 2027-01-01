@@ -1,7 +1,8 @@
 #!/usr/bin/env npx tsx
 // Read-only net change of unique ACTIVE MEM keys between two brain revisions.
-//   npx tsx mem-active-count.mjs [BRAIN_DIR] [--from REV] [--to REV]
+//   npx tsx mem-active-count.mjs [BRAIN_DIR] [--from REV] [--to REV] [--json]
 // Defaults: from the previous completed consolidation commit to the working tree.
+// --json prints only `MEM_ACTIVE_JSON: {...}`: numbers and flags, no keys, paths or commit ids.
 // Exit 0: reconciled (or no baseline), 1: cannot read, 2: usage, 3: mismatch.
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
@@ -14,16 +15,18 @@ const finalRe = /^chore: consolidate memory \(\d{4}-\d{2}-\d{2}\)$/
 const checkpointRe = /^chore: consolidate memory checkpoint \(\d{4}-\d{2}-\d{2}\)/
 
 const usage = () => {
-  console.error('usage: mem-active-count.mjs [BRAIN_DIR] [--from REV] [--to REV]')
+  console.error('usage: mem-active-count.mjs [BRAIN_DIR] [--from REV] [--to REV] [--json]')
   process.exit(2)
 }
 
 const args = process.argv.slice(2)
 const options = {}
 let brain
+let json = false
 while (args.length) {
   const arg = args.shift()
   if ((arg === '--from' || arg === '--to') && args[0] && !args[0].startsWith('-')) options[arg.slice(2)] = args.shift()
+  else if (arg === '--json') json = true
   else if (!arg.startsWith('-') && brain === undefined) brain = arg
   else usage()
 }
@@ -72,6 +75,7 @@ function statuses(rev) {
   return result
 }
 
+const printJson = values => console.log(`MEM_ACTIVE_JSON: ${JSON.stringify(values)}`)
 const activeKeys = map => [...map.keys()].filter(key => map.get(key) === 'ACTIVE')
 
 try {
@@ -82,7 +86,9 @@ try {
   const activeAfter = activeKeys(after)
 
   if (!from) {
-    console.log(`MEM ACTIVE: no previous consolidation commit, current count ${activeAfter.length}`)
+    if (json) printJson({ baselineFound: false, before: null, after: activeAfter.length, added: null,
+      reactivated: null, retiredObsolete: null, retiredRemoved: null, reconciled: null })
+    else console.log(`MEM ACTIVE: no previous consolidation commit, current count ${activeAfter.length}`)
   } else {
     const before = statuses(from)
     const activeBefore = activeKeys(before)
@@ -101,7 +107,10 @@ try {
         `other status: ${list(unexplained.filter(key => after.has(key)))})`
       process.exitCode = 3
     }
-    console.log(line)
+    if (json) printJson({ baselineFound: true, before: activeBefore.length, after: activeAfter.length, added,
+      reactivated: entered.length - added, retiredObsolete: obsolete, retiredRemoved: removed,
+      reconciled: unexplained.length === 0 })
+    else console.log(line)
   }
 } catch (error) {
   console.error(`mem-active-count failed: ${String(error.stderr || error.message).trim()}`)
