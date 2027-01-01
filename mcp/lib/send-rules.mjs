@@ -34,8 +34,58 @@ function compilable(pattern) {
   return pattern
 }
 
-// True when the text breaks the rule. Throws when the rule itself is unusable.
-function fails(rule, text) {
+const list = (value) => (Array.isArray(value) ? value : [])
+const string = (value) => (typeof value === 'string' ? value : '')
+
+// One line of rich text as it reads, followed by the addresses behind link labels.
+function richLine(elements) {
+  let line = ''
+  const addresses = []
+  for (const item of list(elements)) {
+    if (item?.type === 'text') line += string(item.text)
+    else if (item?.type === 'link') {
+      const url = string(item.url)
+      const label = string(item.text)
+      line += label || url
+      if (label && url) addresses.push(url)
+    } else if (item?.type === 'emoji' && string(item.name)) line += `:${item.name}:`
+    else if (item?.type === 'user' && string(item.user_id)) line += `<@${item.user_id}>`
+    else if (item?.type === 'channel' && string(item.channel_id)) line += `<#${item.channel_id}>`
+    else if (item?.type === 'usergroup' && string(item.usergroup_id)) line += `<!subteam^${item.usergroup_id}>`
+    else if (item?.type === 'broadcast' && string(item.range)) line += `<!${item.range}>`
+    else if (item?.type === 'date') {
+      line += string(item.fallback)
+      if (string(item.url)) addresses.push(item.url)
+    }
+  }
+  return [line, ...addresses].filter(Boolean).join(' ')
+}
+
+// The text a reader sees in section, header, context and rich text blocks.
+// Anything unknown or malformed is skipped.
+function visibleBlockText(blocks) {
+  const lines = []
+  for (const block of list(blocks)) {
+    if (block?.type === 'section') {
+      lines.push(string(block.text?.text), ...list(block.fields).map((field) => string(field?.text)))
+    } else if (block?.type === 'header') {
+      lines.push(string(block.text?.text))
+    } else if (block?.type === 'context') {
+      // Images carry only alt_text, so they add nothing.
+      lines.push(...list(block.elements).map((item) => string(item?.text)))
+    } else if (block?.type === 'rich_text') {
+      for (const part of list(block.elements)) {
+        if (part?.type === 'rich_text_list') lines.push(...list(part.elements).map((item) => richLine(item?.elements)))
+        else if (['rich_text_section', 'rich_text_quote', 'rich_text_preformatted'].includes(part?.type)) lines.push(richLine(part.elements))
+      }
+    }
+  }
+  return lines.filter(Boolean).join('\n')
+}
+
+// True when the message breaks the rule. Throws when the rule itself is unusable.
+// `max_length` counts `text` only; patterns see `checked`, which adds the blocks.
+function fails(rule, text, checked) {
   if (!rule || typeof rule !== 'object' || Array.isArray(rule)) throw new Error('rule must be an object')
   if (Object.keys(rule).some((key) => !RULE_KEYS.has(key))) throw new Error('unknown check or field')
   if (!isString(rule.id, MAX_ID)) throw new Error(`id must be a string of 1-${MAX_ID} characters`)
@@ -48,7 +98,7 @@ function fails(rule, text) {
     if (!Number.isInteger(rule.max_length) || rule.max_length < 1) throw new Error('max_length must be a positive integer')
     return [...text].length > rule.max_length
   }
-  if (checks[0] === 'forbid_regex') return matches(compilable(rule.forbid_regex), text)
+  if (checks[0] === 'forbid_regex') return matches(compilable(rule.forbid_regex), checked)
 
   const pair = rule.require_regex_when
   if (!pair || typeof pair !== 'object' || Object.keys(pair).sort().join() !== 'require,when') {
@@ -56,7 +106,7 @@ function fails(rule, text) {
   }
   const when = compilable(pair.when)
   const required = compilable(pair.require)
-  return matches(when, text) && !matches(required, text)
+  return matches(when, checked) && !matches(required, checked)
 }
 
 // null = the brain has no rules file.
@@ -93,16 +143,18 @@ function readRules(brainPath) {
 }
 
 // Returns { failed: [{ id, message }], blocked, warnings }.
-export function checkSendRules(text, { brainPath }) {
+export function checkSendRules(text, { brainPath, blocks }) {
   const failed = []
   const problems = []
   let blocked = false
   try {
     const rules = readRules(brainPath) ?? []
     if (rules.length > MAX_RULES) problems.push(`only the first ${MAX_RULES} rules are checked`)
+    const own = String(text ?? '')
+    const checked = [own, visibleBlockText(blocks)].filter(Boolean).join('\n')
     for (const [index, rule] of rules.slice(0, MAX_RULES).entries()) {
       try {
-        if (!fails(rule, String(text ?? ''))) continue
+        if (!fails(rule, own, checked)) continue
         failed.push({ id: rule.id, message: rule.message })
         if (rule.level === 'block') blocked = true
       } catch (e) {

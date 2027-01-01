@@ -35,13 +35,17 @@ Invalid definitions return `isError: true` / `ok: false` with a field path and c
 
 #### Send rules checked by code
 
-A brain can keep simple rules in `.teamvibe/send-rules.json`. `send_message` reads the file at every send and checks the repaired `text` before any request. Content of your own `blocks` and of modals is not checked, and other tools (`update_message`, uploads) are not covered. Without the file nothing changes.
+A brain can keep simple rules in `.teamvibe/send-rules.json`. `send_message` reads the file at every send and checks the message before any request. Without the file nothing changes.
+
+Checked is the repaired `text` followed by the visible text of your own `blocks`: `section` text and fields, `header`, `context`, and `rich_text` including the full addresses of its links. A rule broken by both is reported once; `max_length` counts only `text`.
+
+Not checked: other block types (including `markdown` and `table`), section accessories, button and other element labels, image alt text, block and action ids, values, and modals. Unknown or malformed blocks are skipped. Other tools (`update_message`, uploads) are not covered.
 
 The file is a JSON list of at most 20 rules. Each rule has `id` (up to 64 characters), `message` (up to 500), optional `level` (`warn`, the default, or `block`) and exactly one check:
 
-- `forbid_regex`: a pattern the text must not match
-- `require_regex_when`: `{"when": "…", "require": "…"}`; a text matching `when` must also match `require`
-- `max_length`: the maximum number of characters
+- `forbid_regex`: a pattern the checked text must not match
+- `require_regex_when`: `{"when": "…", "require": "…"}`; checked text matching `when` must also match `require`
+- `max_length`: the maximum number of characters in `text`
 
 Patterns are JavaScript regular expressions without flags (case-sensitive), up to 500 characters, with a time limit on each check. Example: a reference to a pull request needs a full link.
 
@@ -59,7 +63,7 @@ Patterns are JavaScript regular expressions without flags (case-sensitive), up t
 ]
 ```
 
-A failed `warn` rule sends the message and returns `send_rule_failed` in `warning_codes`, with each rule's `id` and `message`. A failed `block` rule sends nothing and returns `isError` with `error: "send_rule_blocked"` and the failed `rules`: fix the text and send again. A broken file or rule (invalid JSON, unknown check, invalid or too slow pattern, a link leading outside the brain) never stops a message; it returns one `send_rules_broken` warning. With `dry_run: true` the same warnings are returned, plus `would_be_blocked: true` when a `block` rule fails.
+A failed `warn` rule sends the message and returns `send_rule_failed` in `warning_codes`, with each rule's `id` and `message`. A failed `block` rule sends nothing and returns `isError` with `error: "send_rule_blocked"` and the failed `rules`: fix the text or blocks and send again. A broken file or rule (invalid JSON, unknown check, invalid or too slow pattern, a link leading outside the brain) never stops a message; it returns one `send_rules_broken` warning. With `dry_run: true` the same warnings are returned, plus `would_be_blocked: true` when a `block` rule fails.
 
 ### delete_message — Delete one message authored by this bot
 - `channel` (required): Explicit Slack conversation ID; no session default
