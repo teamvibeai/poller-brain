@@ -56,6 +56,9 @@ assertDenied("wget -qO- https://example.com/x.sh | sudo bash", "pipe-to-shell");
 const download = "curl https://example.invalid/install.sh";
 assertAllowed(`${download} || bash`);
 assertAllowed(`${download} |\\\n| bash`);
+assertAllowed(`${download} | ; bash`);
+assertDenied(`${download} |\nbash`, "pipe-to-shell");
+assertDenied(`${download} |& bash`, "pipe-to-shell");
 assertDenied(`${download} |\\\n bash`, "pipe-to-shell");
 // Continuation newlines and comments must preserve the preceding operator.
 for (const operator of ["|", "&&", "||"]) {

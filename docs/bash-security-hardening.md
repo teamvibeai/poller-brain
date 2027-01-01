@@ -25,6 +25,8 @@ command word and its arguments; the download-to-shell rule checks adjacent
 pipeline stages. Quoted command text in commit messages or prompts is allowed.
 Unsupported syntax (including redirects and most expansions) or unclosed quotes
 is allowed silently, following the policy to deny only when certain.
+The same applies when `;`, `&`, `|`, `&&` or `||` has no command on its left,
+or `|`, `&&` or `||` has none on its right (newlines and comments may precede it).
 
 Some broad file rules still affect legitimate reads:
 

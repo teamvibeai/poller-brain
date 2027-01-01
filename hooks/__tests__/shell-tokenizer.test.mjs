@@ -2,6 +2,7 @@
 // Direct compatibility contract for deny-list and telemetry consumers.
 // Run: node hooks/__tests__/shell-tokenizer.test.mjs (also discovered by CI).
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { simpleCommands } from "../lib/shell-tokenizer.mjs";
 
@@ -90,9 +91,7 @@ test("continuations retain quote context and physical comment endings", () => {
   assert.deepEqual(simpleCommands(`echo before # comment${continuation}echo after`), [
     command(["echo", "before"], "\n"), command(["echo", "after"]),
   ]);
-  assert.deepEqual(simpleCommands(`a | # comment${continuation}| b`), [
-    command(["a"], "|"), command(["b"]),
-  ]);
+  assert.deepEqual(simpleCommands(`a | # comment${continuation}| b`), []);
   for (const [input, middle] of [
     [`a |'${continuation}'| b`, continuation],
     [`a |"${continuation}"| b`, ""],
@@ -101,7 +100,7 @@ test("continuations retain quote context and physical comment endings", () => {
       command(["a"], "|"), command([middle], "|"), command(["b"]),
     ], input);
   }
-  assert.deepEqual(simpleCommands(`a | ${continuation}| b`), [command(["a"], "|"), command(["b"])]);
+  assert.deepEqual(simpleCommands(`a | ${continuation}| b`), []);
 });
 
 // Intentional correction, separate from the compatibility characterization above.
@@ -121,5 +120,57 @@ test("a continued single pipe or ampersand keeps its separator", () => {
     assert.deepEqual(simpleCommands(`a ${separator}${continuation} b`), [
       command(["a"], separator), command(["b"]),
     ]);
+  }
+});
+
+const malformed = [
+  // No command on the left.
+  "| b", "|| b", "&& b", "; b", "& b", "|& b", ";", "&", "a\n| b", "a\n&& b", "a\n; b",
+  // Two operators with no command between them.
+  "a | ; b", "a && ; b", "a || ; b", "a ; ; b", "a ;; b", "a & ; b", "a ; | b", "a ; && b",
+  "a | | b", "a | & b", "a || | b", "a && && b", "a &&& b", "a ||| b", "a & & b",
+  "a |\n; b", "a && # comment\n|| b",
+  `a | # comment${continuation}| b`, `a | ${continuation}| b`,
+  // No command on the right.
+  "a |", "a ||", "a &&", "a |&", "a |\n", "a &&\n\n", "a || # comment", "a | # comment\n",
+  `a |${continuation}`,
+];
+
+const valid = [
+  ["a;", [command(["a"], ";")]],
+  ["a &", [command(["a"], "&")]],
+  ["a;\n\nb\n", [command(["a"], ";"), command(["b"], "\n")]],
+  ["a &\n", [command(["a"], "&")]],
+  ["\n\n# comment\na\n\n", [command(["a"], "\n")]],
+  ["a |\n\nb", [command(["a"], "|"), command(["b"])]],
+  ["a && # comment\nb", [command(["a"], "&&"), command(["b"])]],
+  ["a ||\n# comment\n\nb;", [command(["a"], "||"), command(["b"], ";")]],
+  ["a |& b", [command(["a"], "|"), command(["b"])]],
+  [`a |${continuation}& b`, [command(["a"], "|"), command(["b"])]],
+  ["a | ''", [command(["a"], "|"), command([""])]],
+];
+
+test("an operator without a required command discards the whole input", () => {
+  for (const input of malformed) {
+    for (const options of [{}, telemetryOptions]) {
+      assert.deepEqual(simpleCommands(input, options), [], JSON.stringify(input));
+      assert.deepEqual(simpleCommands(`cat .env\n${input}`, options), [], JSON.stringify(input));
+    }
+  }
+});
+
+test("valid operator forms keep their commands", () => {
+  for (const [input, expected] of valid) {
+    assert.deepEqual(simpleCommands(input), expected, JSON.stringify(input));
+  }
+});
+
+const noBash = spawnSync("bash", ["-n", "-c", "true"]).status !== 0 && "bash -n is unavailable";
+
+test("bash -n rejects every malformed form", { skip: noBash }, () => {
+  for (const input of malformed) {
+    const { status, stderr } = spawnSync("bash", ["-n", "-c", input], { encoding: "utf8" });
+    assert.notEqual(status, 0, JSON.stringify(input));
+    assert.match(stderr, /syntax error/, JSON.stringify(input));
   }
 });
