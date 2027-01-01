@@ -103,6 +103,54 @@ test('without a previous consolidation commit prints only the current count', t 
   assert.equal(f.ok(), 'MEM ACTIVE: no previous consolidation commit, current count 2\n')
 })
 
+const parseJson = stdout => {
+  const match = /^MEM_ACTIVE_JSON: (\{.*\})\n$/.exec(stdout)
+  assert.ok(match, stdout)
+  return JSON.parse(match[1])
+}
+
+test('--json prints only the numbers of a reconciled result, the same on reruns', t => {
+  const f = cycle(t)
+  const expected = { baselineFound: true, before: 4, after: 5, added: 1, reactivated: 2,
+    retiredObsolete: 1, retiredRemoved: 1, reconciled: true }
+  const first = f.ok('--json')
+  assert.deepEqual(parseJson(first), expected)
+  assert.equal(f.ok('--json'), first)
+  f.checkpoint('2026-01-02')
+  assert.equal(f.ok('--json'), first)
+  f.final('2026-01-02')
+  assert.equal(f.ok('--json'), first)
+})
+
+test('--json reports a mismatch with exit code 3 and without keys, paths or commit ids', t => {
+  const f = fixture(t)
+  f.registry([['MEM-1', 'ACTIVE'], ['MEM-2', 'ACTIVE'], [dated, 'ACTIVE']])
+  f.final('2026-01-01')
+  f.registry([['MEM-1', 'ACTIVE'], ['MEM-2', 'PROMOTED']])
+  const result = f.run('--json')
+  assert.equal(result.status, 3, result.stdout + result.stderr)
+  // The exact key set and value types leave no room for a key, path or commit id.
+  assert.deepEqual(parseJson(result.stdout), { baselineFound: true, before: 3, after: 1, added: 0,
+    reactivated: 0, retiredObsolete: 0, retiredRemoved: 0, reconciled: false })
+  assert.equal(result.stderr, '')
+})
+
+test('--json without a baseline sets only the current count', t => {
+  const f = fixture(t)
+  f.registry([['MEM-1', 'ACTIVE'], [dated, 'ACTIVE'], ['MEM-2', 'REMOVED']])
+  f.checkpoint('2026-01-01')
+  assert.deepEqual(parseJson(f.ok('--json')), { baselineFound: false, before: null, after: 2, added: null,
+    reactivated: null, retiredObsolete: null, retiredRemoved: null, reconciled: null })
+})
+
+test('the report step copies the object and omits the field when the script fails', () => {
+  const text = readFileSync(skill, 'utf8')
+  const step = text.slice(text.indexOf('### 12. Produce Report'), text.indexOf('### 12a.'))
+  assert.match(step, /mem-active-count\.mjs" \. --json[^\n]*`memActiveChange`/)
+  assert.match(step, /If the script fails[^\n]*omit the field[^\n]*continue the run/)
+  assert.doesNotMatch(text, /no new JSON report fields/)
+})
+
 test('bad revisions and arguments fail without printing numbers', t => {
   const f = cycle(t)
   for (const [args, status] of [[['--from', 'missing-rev'], 1], [['--from'], 2], [['--bogus'], 2]]) {
