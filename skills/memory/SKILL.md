@@ -237,6 +237,8 @@ npx tsx "$CLAUDE_CONFIG_DIR/skills/memory/scripts/log-write.ts" "finding: deploy
 
 The script appends a timestamped line: `- [HH:MM] content`. If the existing file is at or above 15360 bytes (15 KB), it writes nothing and exits 2; override with a positive integer `TODAY_MD_MAX_BYTES`. Compact/archive TODAY.md to `memory/daily/` before logging more; `mem-write.ts` remains uncapped.
 
+Each call of `log-write.ts` or `mem-write.ts` also appends `<UTC time> <log|mem> <written|refused_cap|error>` to `teamvibe-memory-writes.log` in the brain's common git directory (`git rev-parse --git-common-dir`), so it is never committed. The file holds no note content and is cut to its newest half once it exceeds 64 KiB; recording is best effort and never changes the script's output or exit code.
+
 #### `mem-write.ts` — tracked memory
 
 ### How to write a `[MEM-NNN]` entry

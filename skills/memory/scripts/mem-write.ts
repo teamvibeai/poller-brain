@@ -22,6 +22,7 @@ import { brainPath } from "./lib/brain-root.js";
 import { planMemWrite } from "./lib/mem-write-core.js";
 import { isMemId, newMemId, parseMemId } from "./lib/mem-id.js";
 import { computeRollover } from "./lib/today-md-core.js";
+import { recordWrite } from "./lib/write-log.js";
 
 const REGISTRY_PATH = brainPath("memory/MEM_REGISTRY.md");
 const TODAY_PATH = brainPath("memory/TODAY.md");
@@ -59,21 +60,23 @@ function ensureToday(today: string): void {
   }
 }
 
-function main(): void {
+type Outcome = Parameters<typeof recordWrite>[1];
+
+function main(): Outcome {
   const args = process.argv.slice(2);
   const retry = args[0] === "--id";
   const suppliedId = retry ? args[1] : undefined;
   if (retry && (!suppliedId || !isMemId(suppliedId) || parseMemId(suppliedId)?.kind !== "dated")) {
     console.error("--id requires a dated MEM ID");
     process.exitCode = 2;
-    return;
+    return "error";
   }
   const content = args.slice(retry ? 2 : 0).join(" ").trim();
 
   if (!content) {
     console.error('Usage: npx tsx mem-write.ts [--id <dated MEM ID>] "category: detail"');
     process.exitCode = 1;
-    return;
+    return "error";
   }
 
   const now = new Date();
@@ -88,11 +91,11 @@ function main(): void {
   if (plan.kind === "error") {
     console.error(plan.message);
     process.exitCode = plan.code;
-    return;
+    return "error";
   }
   if (!plan.todayAppend && !plan.registryAppend) {
     console.log(`Already written [${id}]`);
-    return;
+    return "written";
   }
 
   if (plan.todayAppend) {
@@ -104,6 +107,13 @@ function main(): void {
     fs.appendFileSync(REGISTRY_PATH, plan.registryAppend);
   }
   console.log(`Written [${id}] to ${TODAY_PATH} and ${REGISTRY_PATH}`);
+  return "written";
 }
 
-main();
+// `finally` records a thrown failure too, without catching or altering it.
+let outcome: Outcome = "error";
+try {
+  outcome = main();
+} finally {
+  recordWrite("mem", outcome);
+}
