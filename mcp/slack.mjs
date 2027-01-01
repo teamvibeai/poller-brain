@@ -19,6 +19,7 @@
 
 import { createInterface } from 'readline'
 import { boundResult } from './lib/bound-result.mjs'
+import { createRecentSends } from './lib/recent-sends.mjs'
 import { validateArgs } from './lib/validate-args.mjs'
 import { validateModalViews } from './lib/validate-modal-views.mjs'
 
@@ -41,6 +42,8 @@ const AGENT_BOT_IDS = new Set(
     .map((s) => s.trim())
     .filter(Boolean),
 )
+
+const recentSends = createRecentSends()
 
 // Normalize only for comparison; never strip a sentinel out of real content.
 // One matching pair of backticks or quotes is tolerated, but not nested pairs.
@@ -1376,10 +1379,21 @@ async function handleTool(name, args) {
       }
       if (blocks.length) body.blocks = blocks
       if (thread_ts) body.thread_ts = thread_ts
+      // Keyed on what the caller passed, not on the transformed payload, so a
+      // retry of the same call matches however the wrapper renders it.
+      const sent = { channel, threadTs: thread_ts, text: args.text, blocks: args.blocks }
       if (args.dry_run === true) {
-        return buildSendPreflight(args, body, { thread_ts, hasModals, transformed })
+        const preflight = buildSendPreflight(args, body, { thread_ts, hasModals, transformed })
+        const duplicate = recentSends.check(sent)
+        if (duplicate) {
+          preflight.warning_codes = [duplicate.code]
+          preflight.warnings = [duplicate]
+        }
+        return preflight
       }
       const result = await slackApi('chat.postMessage', body)
+      // Recorded before the modal steps: the message is posted even if they fail.
+      const duplicateWarning = recentSends.record(sent)
 
       // Register modal definitions after sending — use message ts as thread context
       // when no thread_ts exists (top-level channel messages)
@@ -1461,7 +1475,7 @@ async function handleTool(name, args) {
       // and suppresses the #224 table warning (the table was handled); the
       // opt-out/passthrough branch keeps the table warning. missing_recipient_tag
       // is an orthogonal concern and applies to both.
-      const warnings = [warning, overrideWarning]
+      const warnings = [duplicateWarning, warning, overrideWarning]
       if (!transformed?.table_moved_to && tableWarning) warnings.push(tableWarning)
       return buildSendResponse({ ts: result.ts, transformed, warnings })
     }
