@@ -114,6 +114,10 @@ export interface RegistryThresholdResult extends ScaledThresholdResult {
   pointerRows: number;
   /** Includes ordinary narrative rows and malformed key-bearing rows. */
   nonPointerRows: number;
+  /** Parsed data rows whose Status cell is ACTIVE. */
+  activeRows: number;
+  /** ACTIVE rows that are also recognized trim pointers. */
+  activePointerRows: number;
   /** Sum of max(150, pointer row bytes including its newline), or 150 for other rows. */
   rowBudgetBytes: number;
   /** Additional allowance above the old 150B/row policy. */
@@ -148,6 +152,8 @@ function isTrimPointer(cells: string[]): boolean {
 export function evaluateRegistry(text: string): RegistryThresholdResult {
   let entryCount = 0;
   let pointerRows = 0;
+  let activeRows = 0;
+  let activePointerRows = 0;
   let rowBudgetBytes = 0;
   const diagnostics: RegistryThresholdResult["diagnostics"] = [];
   const lines = text.split("\n");
@@ -155,9 +161,12 @@ export function evaluateRegistry(text: string): RegistryThresholdResult {
     if (!REGISTRY_DATA_ROW_RE.test(line)) continue;
     entryCount++;
     const cells = parseRegistryCells(line);
+    const active = cells !== null && cells[2].trim() === "ACTIVE";
+    if (active) activeRows++;
     let rowBytes = REGISTRY_PER_ROW_BYTES;
     if (cells && isTrimPointer(cells)) {
       pointerRows++;
+      if (active) activePointerRows++;
       // Preserve byte accounting for UTF-8, escaped delimiters, CRLF, original
       // padding and an absent final newline. Never scale by whole-file size.
       rowBytes = Buffer.byteLength(line, "utf-8") + (index < lines.length - 1 ? 1 : 0);
@@ -171,7 +180,7 @@ export function evaluateRegistry(text: string): RegistryThresholdResult {
   const sizeBytes = Buffer.byteLength(text, "utf-8");
   const threshold = Math.max(BASE_FLOOR_BYTES, REGISTRY_OVERHEAD_BYTES + rowBudgetBytes);
   return { sizeBytes, entryCount, threshold, overCap: sizeBytes > threshold,
-    pointerRows, nonPointerRows: entryCount - pointerRows, rowBudgetBytes,
+    pointerRows, nonPointerRows: entryCount - pointerRows, activeRows, activePointerRows, rowBudgetBytes,
     structuralExtraBytes: rowBudgetBytes - entryCount * REGISTRY_PER_ROW_BYTES, diagnostics };
 }
 
