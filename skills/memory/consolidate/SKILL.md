@@ -32,7 +32,7 @@ If it's 1+ days old or missing, run consolidation.
 
 ### Per-file reduction retry contract (#466)
 
-This is per brain and independently per target: `memory/SUMMARY.md` (Step 6, 9000 B) and `CLAUDE.md` (Step 9c, 10000 B). It does not schedule maintenance, override `MAINTENANCE_DISABLED`/idle cadence, or authorize resuming an interrupted cycle. Run the existing whole-run and Pre-Step-0 completion/repair guards first. Use this invocation's recorded **pre-Step-0/session-start HEAD** (the marker's starting HEAD when maintenance already started this same invocation) for `START_HEAD` below; never substitute a checkpoint, draft, or an older convenient final.
+This is per brain and independently per target: `memory/SUMMARY.md` (Step 6, 9000 B) and `CLAUDE.md` (Step 9c, cap printed by the helper — see Step 9b). It does not schedule maintenance, override `MAINTENANCE_DISABLED`/idle cadence, or authorize resuming an interrupted cycle. Run the existing whole-run and Pre-Step-0 completion/repair guards first. Use this invocation's recorded **pre-Step-0/session-start HEAD** (the marker's starting HEAD when maintenance already started this same invocation) for `START_HEAD` below; never substitute a checkpoint, draft, or an older convenient final.
 
 After required regeneration/validation, immediately before each over-cap target's candidate search, run the read-only helper from the brain root:
 
@@ -782,7 +782,7 @@ For `LEARNINGS.md`, `MEM_REGISTRY.md` and `PREFERENCES.md`, don't compare the si
 ## Memory Metrics
 | File | Size (bytes) | Threshold | Status |
 |------|-------------|-----------|--------|
-| CLAUDE.md | 2800 | 10000 | :white_check_mark: |
+| CLAUDE.md | 2800 | <cap> | :white_check_mark: |
 | SUMMARY.md | 4200 | 9000 | :white_check_mark: |
 | LEARNINGS.md | 3100 | 5000 (scaled, 7 entries) | :white_check_mark: |
 | MEM_REGISTRY.md | 800 | 5000 (scaled, 3 rows) | :white_check_mark: |
@@ -792,12 +792,22 @@ For `LEARNINGS.md`, `MEM_REGISTRY.md` and `PREFERENCES.md`, don't compare the si
 ```
 
 **Thresholds** (flag as :warning: if exceeded):
-- `CLAUDE.md` > 10000 — risk: instruction overload
+- `CLAUDE.md` over the cap printed by the helper (see **CLAUDE.md cap** below) — risk: instruction overload
 - `SUMMARY.md` > 9000 — risk: context bloat
 - `LEARNINGS.md` — risk: too many rules to follow (reduction paths: Step 5c archival, Step 5d promoted-bullet trim)
 - `MEM_REGISTRY.md` — risk: registry too large (archive REMOVED entries, trim promoted ACTIVE rows)
 - `PREFERENCES.md` over its scaled threshold (see below) — risk: preference entries too long to track reliably. This is advisory: it means **review with the owner of the brain**, not "trim". Preferences come from people, so there is no reduction step; never trim, rewrite, merge or relocate them because of this warning. Flag :warning:, report size, entry count and threshold, and record the owner review as the recommendation in `processImprovements` (Step 11).
 - `MISTAKES.md` > 5000 — risk: staging area grows unbounded and stops being a scannable to-do list. Added `teamvibeai/poller-brain#328` — the existing consolidate Step 5 ("Promote Mistakes") was meant to cover this via a `status:` lifecycle but never fires on any brain, so this file had no reduction path at all before now (Step 5's dead trigger is tracked separately, not fixed here). Reduction path: Step 9f, but 9f only reaches entries that demonstrably cite a promotion elsewhere — a brain over cap with no such citations stays over cap with no further action available; flag it in `processImprovements` (Step 11) rather than treat the :warning: as self-resolving. **Stays on the flat 5000B cap** (not scaled like LEARNINGS.md/MEM_REGISTRY.md below) — Step 9f actively archives/points resolved entries out rather than only ever growing, so the lifecycle-append-only argument for scaling doesn't apply here.
+
+**CLAUDE.md cap:** never take it from memory or from an older report. From the brain root run:
+
+```bash
+node "$CLAUDE_CONFIG_DIR/scripts/consolidation-retry.mjs" . CLAUDE.md --cap
+```
+
+Copy the printed `row` into the table unchanged: it has the real size, the cap in use and, for an override, its reason. Use the printed `cap` and `overCap` everywhere this skill compares `CLAUDE.md` against its cap, and run it again after Step 9c changes the file. If `warning` is not null, quote it once below the table.
+
+The cap can be raised by `memory/.size-caps.json`. **Only the owner of the brain creates or changes this file.** Maintenance (consolidation or reflection) never creates, edits or deletes it, and never proposes it only to remove a warning.
 
 **Scaled thresholds for `LEARNINGS.md` / `MEM_REGISTRY.md` / `PREFERENCES.md`** (`teamvibeai/poller-brain#324`, `teamvibeai/poller-brain#300`): the first two files are lifecycle-append-only in practice — a mature, `ACTIVE`-heavy brain's row/entry count only grows, since the reduction gates (Step 5c/5d/9d/9e) only ever touch `OBSOLETE`/`REMOVED`-keyed or demonstrably-duplicated content, never live `ACTIVE` narrative. A flat 5000B cap on such a file isn't a "trim harder" signal, it's mathematically unreachable past a certain row/entry count — verified on `teamvibeai/poller-brain#324`: 58 registry rows × 85B (shortest real row) + 231B overhead = 5161B, already over cap with every row at its practical minimum. Run:
 
@@ -821,7 +831,7 @@ Step 9b measurements and warnings remain required even when Step 6 or 9c candida
 
 #### 9c. CLAUDE.md Gradual Reduction
 
-If the Memory Metrics table (Step 9b) shows `CLAUDE.md` exceeding 10000 bytes, apply the per-file retry contract immediately before searching. On `deferred`, report current size/overage, the last actual search, unchanged deadline and human-review flag, then continue to Step 9d. When search is due, attempt **one** small extraction per consolidation cycle:
+If the Memory Metrics table (Step 9b) shows `CLAUDE.md` over its cap (`overCap: true`), apply the per-file retry contract immediately before searching. On `deferred`, report current size/overage, the last actual search, unchanged deadline and human-review flag, then continue to Step 9d. When search is due, attempt **one** small extraction per consolidation cycle:
 
 1. **Identify one block** (10–30 lines) in `CLAUDE.md` that is procedural, reference-like, or domain-specific knowledge — not core identity or behavioral rules. Good candidates:
    - Step-by-step workflows → move to `memory/procedural/{topic}.md`
@@ -842,7 +852,7 @@ If the Memory Metrics table (Step 9b) shows `CLAUDE.md` exceeding 10000 bytes, a
    - Move *at most 1 block per cycle* — gradual reduction, not a big-bang refactor
    - *Never move* identity sections, `@` import lines, or core behavioral rules
    - If unsure whether a block is safe to move, retain it and report `no safe candidate found — ambiguous`; this does **not** establish structural backoff. Only a full search proving all remaining content protected/already pointer-only, with no extraction, may record `structurally stalled, needs human review` and retry metadata. Failed verification/interruption is not a stall.
-   - If `CLAUDE.md` is at/below 10000 bytes, skip candidate search and clear its stale backoff (`under-cap`). Successful extraction also clears backoff, even if still over cap
+   - If `CLAUDE.md` is not over its cap (`overCap: false`), skip candidate search and clear its stale backoff (`under-cap`). Successful extraction also clears backoff, even if still over cap
 
 This ensures steady progress toward the threshold while allowing time to detect regressions between cycles.
 
