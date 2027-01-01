@@ -33,6 +33,34 @@ Preflight uses the same table auto-conversion, bold-URL repairs and text/block a
 
 Invalid definitions return `isError: true` / `ok: false` with a field path and cause zero calls. Registration or button-update failures after publication return `message_posted: true`, `channel`, `ts`, `stage`, safe `code`/`status`, and (for registration) zero-based `modal_index`; do not automatically resend or delete. Registration stops on the first failure without attaching a partial set of buttons. Without platform credentials, valid modals remain disabled.
 
+#### Send rules checked by code
+
+A brain can keep simple rules in `.teamvibe/send-rules.json`. `send_message` reads the file at every send and checks the repaired `text` before any request. Content of your own `blocks` and of modals is not checked, and other tools (`update_message`, uploads) are not covered. Without the file nothing changes.
+
+The file is a JSON list of at most 20 rules. Each rule has `id` (up to 64 characters), `message` (up to 500), optional `level` (`warn`, the default, or `block`) and exactly one check:
+
+- `forbid_regex`: a pattern the text must not match
+- `require_regex_when`: `{"when": "…", "require": "…"}`; a text matching `when` must also match `require`
+- `max_length`: the maximum number of characters
+
+Patterns are JavaScript regular expressions without flags (case-sensitive), up to 500 characters, with a time limit on each check. Example: a reference to a pull request needs a full link.
+
+```json
+[
+  {
+    "id": "pr-full-link",
+    "message": "A reference to a pull request needs a full link.",
+    "level": "block",
+    "require_regex_when": {
+      "when": "(?:\\bPR|[Pp]ull request)\\s*#?\\d+",
+      "require": "https://github\\.com/[^\\s|>]+/pull/\\d+"
+    }
+  }
+]
+```
+
+A failed `warn` rule sends the message and returns `send_rule_failed` in `warning_codes`, with each rule's `id` and `message`. A failed `block` rule sends nothing and returns `isError` with `error: "send_rule_blocked"` and the failed `rules`: fix the text and send again. A broken file or rule (invalid JSON, unknown check, invalid or too slow pattern, a link leading outside the brain) never stops a message; it returns one `send_rules_broken` warning. With `dry_run: true` the same warnings are returned, plus `would_be_blocked: true` when a `block` rule fails.
+
 ### delete_message — Delete one message authored by this bot
 - `channel` (required): Explicit Slack conversation ID; no session default
 - `ts` (required): Exact message timestamp, including six fractional digits
