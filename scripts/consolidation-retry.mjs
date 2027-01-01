@@ -11,6 +11,8 @@ import { historyPathFor, validateHistoryAppend } from './consolidation-history-s
 export const POLICY_VERSION = 'reduction-retry-v1'
 export const WEEK_MS = 168 * 60 * 60 * 1000
 export const CAPS = { 'CLAUDE.md': 10000, 'memory/SUMMARY.md': 9000 }
+export const CAP_OVERRIDE_PATH = 'memory/.size-caps.json'
+export const MAX_CLAUDE_CAP = 20000
 const configRoot = fileURLToPath(new URL('../', import.meta.url))
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
 const isoTime = value => typeof value === 'string' &&
@@ -138,6 +140,52 @@ export function normalizeDaily(bytes, date) {
   return kept.length ? Buffer.from(kept.join('')) : null
 }
 
+// The owner of a brain may raise the CLAUDE.md cap. Anything unexpected keeps
+// the default and says why; no other cap can be overridden.
+export function resolveCap(root, target) {
+  if (!Object.hasOwn(CAPS, target)) throw new Error('unsupported target')
+  const result = { cap: CAPS[target], override: null, warning: null }
+  if (target !== 'CLAUDE.md') return result
+  const ignore = why => ({ ...result,
+    warning: `${CAP_OVERRIDE_PATH} ignored: ${why}; using the default ${target} cap of ${result.cap} bytes` })
+  let value
+  try {
+    if (lstatSync(resolve(root, 'memory')).isSymbolicLink()) return ignore('memory/ is a symbolic link')
+    const stat = lstatSync(resolve(root, CAP_OVERRIDE_PATH))
+    if (stat.isSymbolicLink()) return ignore('it is a symbolic link')
+    if (!stat.isFile()) return ignore('it is not a regular file')
+    value = JSON.parse(readFileSync(resolve(root, CAP_OVERRIDE_PATH), 'utf8'))
+  } catch (error) {
+    if (error.code === 'ENOENT') return result
+    return ignore(error instanceof SyntaxError ? 'it is not valid JSON' : 'it cannot be read')
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return ignore('it is not a JSON object')
+  if (Object.keys(value).some(key => key !== target && key !== 'reason')) {
+    return ignore(`only "${target}" and "reason" are allowed`)
+  }
+  const cap = value[target]
+  if (!Number.isInteger(cap)) return ignore(`"${target}" must be a whole number of bytes`)
+  if (cap <= result.cap || cap > MAX_CLAUDE_CAP) {
+    return ignore(`"${target}" must be above ${result.cap} and at most ${MAX_CLAUDE_CAP}`)
+  }
+  if (typeof value.reason !== 'string' || !value.reason.trim()) return ignore('"reason" must be a non-empty text')
+  return { ...result, cap, override: { reason: value.reason.replace(/\s+/g, ' ').trim() } }
+}
+
+// Current size against the cap in use, with the ready-made Memory Metrics row.
+export function capReport(root, target) {
+  const { cap, override, warning } = resolveCap(root, target)
+  let sizeBytes = null
+  try { sizeBytes = readFileSync(resolve(root, target)).length } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
+  const overCap = sizeBytes !== null && sizeBytes > cap
+  const note = override ? ` (override: ${override.reason.replace(/[\\|]/g, '\\$&')})` : ''
+  const row = sizeBytes === null ? null
+    : `| ${target.replace(/^memory\//, '')} | ${sizeBytes} | ${cap}${note} | ${overCap ? ':warning:' : ':white_check_mark:'} |`
+  return { target, sizeBytes, cap, overCap, override, warning, row }
+}
+
 export function fingerprint(root, target, { coverageConfirmed = false, dependencies = [], policyRoot = configRoot } = {}) {
   if (!Object.hasOwn(CAPS, target)) throw new Error('unsupported target')
   if (!coverageConfirmed) throw new Error('dependency coverage unconfirmed')
@@ -205,7 +253,7 @@ export function fingerprint(root, target, { coverageConfirmed = false, dependenc
     if (!lstatSync(full).isFile()) throw new Error('policy unavailable')
     inputs.push([`policy:${path}`, hash(readFileSync(full))])
   }
-  return hash(JSON.stringify([POLICY_VERSION, target, CAPS[target], inputs]))
+  return hash(JSON.stringify([POLICY_VERSION, target, resolveCap(root, target).cap, inputs]))
 }
 
 export function parseRetryBlock(markdown) {
@@ -294,15 +342,19 @@ export function advise(root, target, options) {
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const [root, target, ...args] = process.argv.slice(2)
-    const options = { now: Date.now(), dependencies: [] }
-    for (let i = 0; i < args.length; i++) {
-      if (args[i] === '--completed-at' && args[i + 1]) options.completedAt = args[++i]
-      else if (args[i] === '--dependency' && args[i + 1]) options.dependencies.push(args[++i])
-      else if (args[i] === '--coverage-confirmed') options.coverageConfirmed = true
-      else if (args[i] === '--review') options.reviewRequested = true
-      else throw new Error('unknown or incomplete option')
+    if (root && args.length === 1 && args[0] === '--cap') {
+      console.log(JSON.stringify(capReport(resolve(root), target), null, 2))
+    } else {
+      const options = { now: Date.now(), dependencies: [] }
+      for (let i = 0; i < args.length; i++) {
+        if (args[i] === '--completed-at' && args[i + 1]) options.completedAt = args[++i]
+        else if (args[i] === '--dependency' && args[i + 1]) options.dependencies.push(args[++i])
+        else if (args[i] === '--coverage-confirmed') options.coverageConfirmed = true
+        else if (args[i] === '--review') options.reviewRequested = true
+        else throw new Error('unknown or incomplete option')
+      }
+      if (!root) throw new Error('usage: consolidation-retry.mjs BRAIN_DIR TARGET --completed-at START_HEAD [--coverage-confirmed] [--dependency PATH] [--review] | BRAIN_DIR TARGET --cap')
+      console.log(JSON.stringify(advise(resolve(root), target, options), null, 2))
     }
-    if (!root) throw new Error('usage: consolidation-retry.mjs BRAIN_DIR TARGET --completed-at START_HEAD [--coverage-confirmed] [--dependency PATH] [--review]')
-    console.log(JSON.stringify(advise(resolve(root), target, options), null, 2))
   } catch (error) { console.error(error.message); process.exitCode = 2 }
 }

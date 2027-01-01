@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
-import { advise, completedReport, decide, fingerprint, normalizeDaily, parseRetryBlock, POLICY_VERSION, WEEK_MS, CAPS } from '../consolidation-retry.mjs'
+import { advise, completedReport, decide, fingerprint, normalizeDaily, parseRetryBlock, POLICY_VERSION, WEEK_MS, CAPS, capReport, resolveCap, CAP_OVERRIDE_PATH } from '../consolidation-retry.mjs'
 
 const repo = fileURLToPath(new URL('../../', import.meta.url))
 const summary = 'memory/SUMMARY.md'
@@ -600,4 +600,82 @@ test('documented deferral preserves required work, bounded reduction and whole-r
   assert.match(maintenance, /SUMMARY still regenerates.*reconciles\/validates pointers.*`filesChanged`/)
   assert.match(maintenance, /This never schedules or forces an idle\/disabled brain to run/)
   assert.match(maintenance, /completion\/repair guard/)
+})
+
+const override = { [claude]: 14000, reason: 'eight domains' }
+
+test('no override file keeps the default cap without a warning', t => {
+  const f = fixture(t)
+  f.write(claude, 'x'.repeat(12000))
+  assert.deepEqual(capReport(f.dir, claude), { target: claude, sizeBytes: 12000, cap: 10000, overCap: true,
+    override: null, warning: null, row: '| CLAUDE.md | 12000 | 10000 | :warning: |' })
+})
+
+test('a valid override raises only the CLAUDE.md cap and always shows real size and reason', t => {
+  const f = fixture(t)
+  f.write(CAP_OVERRIDE_PATH, JSON.stringify(override))
+  for (const [size, overCap, mark] of [[800, false, ':white_check_mark:'], [12000, false, ':white_check_mark:'],
+    [14000, false, ':white_check_mark:'], [14001, true, ':warning:']]) {
+    f.write(claude, 'x'.repeat(size))
+    const report = capReport(f.dir, claude)
+    assert.equal(report.cap, 14000)
+    assert.equal(report.overCap, overCap)
+    assert.equal(report.warning, null)
+    assert.equal(report.row, `| CLAUDE.md | ${size} | 14000 (override: eight domains) | ${mark} |`)
+  }
+  assert.deepEqual(resolveCap(f.dir, summary), { cap: 9000, override: null, warning: null })
+  f.write(CAP_OVERRIDE_PATH, JSON.stringify({ [claude]: 20000, reason: 'a |\n b' }))
+  assert.match(capReport(f.dir, claude).row, /\| 20000 \(override: a \\\| b\) \|/)
+})
+
+test('each invalid override is ignored with one message and the default is used', t => {
+  const f = fixture(t)
+  f.write(claude, 'x'.repeat(12000))
+  const check = why => {
+    const report = capReport(f.dir, claude)
+    assert.equal(report.cap, 10000)
+    assert.equal(report.override, null)
+    assert.equal(report.row, '| CLAUDE.md | 12000 | 10000 | :warning: |')
+    assert.match(report.warning, why)
+    assert.match(report.warning, /^memory\/\.size-caps\.json ignored: .*; using the default CLAUDE\.md cap of 10000 bytes$/)
+  }
+  f.write(CAP_OVERRIDE_PATH, '{bad json'); check(/not valid JSON/)
+  for (const text of ['null', '[]', '14000', '"14000"']) { f.write(CAP_OVERRIDE_PATH, text); check(/not a JSON object/) }
+  for (const [value, why] of [
+    [{ ...override, [claude]: '14000' }, /whole number/], [{ ...override, [claude]: 14000.5 }, /whole number/],
+    [{ reason: 'x' }, /whole number/],
+    [{ ...override, [claude]: 9999 }, /above 10000/], [{ ...override, [claude]: 10000 }, /above 10000/],
+    [{ ...override, [claude]: 20001 }, /at most 20000/],
+    [{ [claude]: 14000 }, /"reason"/], [{ ...override, reason: '  ' }, /"reason"/], [{ ...override, reason: 8 }, /"reason"/],
+    [{ ...override, [summary]: 14000 }, /only "CLAUDE.md" and "reason"/],
+  ]) { f.write(CAP_OVERRIDE_PATH, JSON.stringify(value)); check(why) }
+  rmSync(join(f.dir, CAP_OVERRIDE_PATH))
+  f.write('elsewhere.json', JSON.stringify(override))
+  symlinkSync(join(f.dir, 'elsewhere.json'), join(f.dir, CAP_OVERRIDE_PATH)); check(/symbolic link/)
+  rmSync(join(f.dir, CAP_OVERRIDE_PATH))
+  mkdirSync(join(f.dir, CAP_OVERRIDE_PATH)); check(/not a regular file/)
+})
+
+test('the retry fingerprint follows the cap in use and the CLI prints it read-only', t => {
+  const f = fixture(t)
+  const before = fingerprint(f.dir, claude, f.opts())
+  f.report({ [claude]: f.stall(claude) })
+  f.write(CAP_OVERRIDE_PATH, JSON.stringify(override))
+  assert.notEqual(fingerprint(f.dir, claude, f.opts()), before)
+  assert.equal(advise(f.dir, claude, f.opts()).decision, 'search')
+  const status = f.git('status', '--porcelain')
+  const cli = spawnSync(process.execPath, [join(repo, 'scripts/consolidation-retry.mjs'), f.dir, claude, '--cap'],
+    { env: f.env, encoding: 'utf8' })
+  assert.equal(cli.status, 0, cli.stderr)
+  assert.deepEqual(JSON.parse(cli.stdout), capReport(f.dir, claude))
+  assert.equal(JSON.parse(cli.stdout).cap, 14000)
+  assert.equal(f.git('status', '--porcelain'), status)
+})
+
+test('the skill reads the printed cap and reserves the override file for the owner', () => {
+  const skill = readFileSync(join(repo, 'skills/memory/consolidate/SKILL.md'), 'utf8')
+  assert.doesNotMatch(skill, /10000|20000/)
+  assert.match(skill, /consolidation-retry\.mjs" \. CLAUDE\.md --cap/)
+  assert.match(skill, /Only the owner of the brain creates or changes this file\./)
+  assert.match(skill, /never proposes it only to remove a warning/)
 })
