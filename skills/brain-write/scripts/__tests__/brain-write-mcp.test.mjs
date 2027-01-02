@@ -513,16 +513,18 @@ for (const from of [false, true]) {
       const f = fixture(t);
       const input = JSON.stringify({ mcpServers: {} }).padEnd(bytes, " ");
       let args;
+      // --from reads the file only; writing a large unread stdin breaks the pipe (EPIPE on macOS).
+      const stdin = from ? undefined : input;
       if (from) {
         const source = path.join(f.root, "input.json");
         fs.writeFileSync(source, input);
         args = [".mcp.json", "--from", source];
       }
       if (bytes === 65536) {
-        success(f.run(input, args), /23 bytes/);
+        success(f.run(stdin, args), /23 bytes/);
         assert.equal(fs.readFileSync(path.join(f.root, ".mcp.json"), "utf8"), canonical(input));
       }
-      else refuse(f, input, /65536-byte/, args);
+      else refuse(f, stdin, /65536-byte/, args);
     });
   }
 }
