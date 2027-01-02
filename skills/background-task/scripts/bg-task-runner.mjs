@@ -448,6 +448,23 @@ function inboxEnvelope(text) {
   })
 }
 
+// The brain whose .inbox/ receives the drops. POLLER_BRAIN_PATH is the stable main-brain
+// dir (claude-spawner.ts), distinct from cwd when POLLER_USE_WORKTREES puts the session in
+// an ephemeral .worktrees/ dir that gets removed right after the session ends — see
+// teamvibe.ai#265.
+const brainPathOf = () => process.env.POLLER_BRAIN_PATH || process.cwd()
+
+// Where the drops of this task go, kept on disk so that the poller can still announce the
+// task if a restart kills this process. A failed write must never stop the task.
+function writeRoute(dir, threadId, note) {
+  try {
+    writeFileSync(join(dir, 'route.json'), JSON.stringify({ version: 1, threadId, brainPath: brainPathOf() }),
+      { mode: 0o600, flag: 'wx' })
+  } catch (e) {
+    note([`route_error=${e.code || 'unknown'}`])
+  }
+}
+
 // Drop a message into the launching thread's inbox: a running session picks it up for free
 // via its own inbox check, an idle one gets woken by the poller's inbox watcher
 // (teamvibe.ai#250) — same file, same code path, whichever applies. `threadId` must be the
@@ -467,11 +484,7 @@ export function writeInboxMessage(threadId, text, dir, dry) {
   try {
     // Filename matches inbox-manager's own scheme (nanosecond hrtime), so a checkpoint
     // immediately followed by the terminal drop cannot collide on one filename.
-    // POLLER_BRAIN_PATH is the stable main-brain dir (claude-spawner.ts), distinct from
-    // cwd when POLLER_USE_WORKTREES puts the session in an ephemeral .worktrees/ dir that
-    // gets removed right after the session ends — see teamvibe.ai#265.
-    const brainPath = process.env.POLLER_BRAIN_PATH || process.cwd()
-    const inboxDir = join(brainPath, '.inbox', threadId, 'new')
+    const inboxDir = join(brainPathOf(), '.inbox', threadId, 'new')
     const inboxFile = join(inboxDir, `${process.hrtime.bigint()}.txt`)
     for (let attempt = 1; attempt <= INBOX_DROP_ATTEMPTS; attempt++) {
       try {
@@ -512,6 +525,7 @@ async function main() {
   note([`started=${stamp()}`, `pid=${process.pid}`, `sid=${sessionId()}`, `ttl=${ttl}s`])
   if (completionContract) note(['mode=evidence-v1', 'task_outcome=pending'])
   if (dry === '1') note(['dry_run=1'])
+  else writeRoute(dir, threadId, note)
   if (quietCheckpointsOn) note(['quiet_checkpoints=1'])
   if (checkpointIntervalMs > 0) note([`checkpoint_interval=${checkpointIntervalSec}s`])
   if (eagerCheckpointsOn) note(['eager_checkpoints=1'])

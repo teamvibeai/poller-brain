@@ -104,12 +104,13 @@ If a checkpoint or the terminal message lands in a **new** session (yours went i
 ended), that session starts fresh: it will not have your old context, which is why every
 drop carries the command and `--note` and not just the raw output.
 
-Two terminal states:
+Terminal states:
 
 | State | Meaning |
 |---|---|
 | `finished` | The command exited on its own. `rc` is its exit code — `rc != 0` means it *failed*, not that it timed out. |
 | `timed-out` | The command was still running at `--ttl`, so we sent SIGTERM (SIGKILL after a grace period). `rc=124` is our verdict, not the command's. |
+| `interrupted` | Only in `--list`: a poller restart killed the task, and no completion was delivered. |
 
 On a timeout the `status` file separates what we did from what happened:
 `signal_sent=` is what we delivered, `killed_by=` appears **only** if a signal actually
