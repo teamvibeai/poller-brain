@@ -32,6 +32,30 @@ async function apiCall(method, path, body) {
   return data
 }
 
+// get_feedback reports fixed error codes instead of going through apiCall, whose
+// errors carry the response body or the API address.
+const FEEDBACK_FIELDS = ['feedbackId', 'status', 'updatedAt', 'issueUrl', 'issueSyncedAt']
+
+async function getFeedback(feedbackId) {
+  const notFound = { ok: false, error: 'not_found' }
+  const unavailable = { ok: false, error: 'unavailable' }
+  // encodeURIComponent keeps dots, and fetch would resolve these as path segments.
+  if (feedbackId === '.' || feedbackId === '..' || !feedbackId.isWellFormed()) return notFound
+  if (!API_URL || !TOKEN) return unavailable
+  try {
+    const resp = await fetch(`${API_URL}/feedback/${encodeURIComponent(feedbackId)}`, {
+      headers: { Authorization: `Bearer ${TOKEN}` },
+    })
+    if (resp.status === 404) return notFound
+    if (!resp.ok) return unavailable
+    const data = await resp.json()
+    if (typeof data?.status !== 'string') return unavailable
+    return Object.fromEntries(FEEDBACK_FIELDS.map((field) => [field, data[field]]))
+  } catch {
+    return unavailable
+  }
+}
+
 // --- schedule timestamp rendering (#240) ---
 //
 // Stored schedules carry bare ISO-UTC timestamps. Reading one then means converting
@@ -217,6 +241,18 @@ const TOOLS = [
       required: ['type', 'priority', 'context'],
     },
   },
+  {
+    name: 'get_feedback',
+    description: 'Read the state of feedback by the feedbackId that submit_feedback returned. `not_found` also covers feedback of another channel. `unavailable` says nothing about the feedback.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        feedbackId: { type: 'string', minLength: 1, description: 'ID returned by submit_feedback' },
+      },
+      required: ['feedbackId'],
+    },
+  },
 ]
 
 async function handleTool(name, args) {
@@ -225,7 +261,7 @@ async function handleTool(name, args) {
       const channel = args.channel || process.env.SLACK_CHANNEL
       if (!channel) return { ok: false, error: 'no_channel' }
       try {
-        // Lazy loading also keeps SQLite optional for the four API tools.
+        // Lazy loading also keeps SQLite optional for the API tools.
         const { guardHistoryChannel, searchHistory } = await import('./lib/history-search.mjs')
         const verdict = await guardHistoryChannel({
           channel, sessionChannel: process.env.SLACK_CHANNEL,
@@ -302,6 +338,9 @@ async function handleTool(name, args) {
         context: args.context,
       })
     }
+
+    case 'get_feedback':
+      return await getFeedback(args.feedbackId)
 
     default:
       throw new Error(`Unknown tool: ${name}`)
