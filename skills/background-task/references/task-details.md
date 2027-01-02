@@ -149,7 +149,7 @@ Two reasons to reach for this:
   | `dropped` | The terminal write into `.inbox/` succeeded. Either a running session picks it up on its own next check, or the inbox watcher starts one — still not proof it was *read*, that is the strongest claim available. |
   | `FAILED` | The write itself threw — permissions, disk full, missing `.inbox/` parent. We have an answer and it is bad. |
   | `pending` | Terminal state reached, verdict not recorded yet — the write is synchronous, so this is process-scheduling slack, not a network round trip. |
-  | `NONE` | The runner is gone and never recorded a verdict — no drop is coming. Not "not yet". Either it vanished mid-command (`STATE=abandoned`), or it recorded the end and died before writing the drop. Read the result out of the task dir. |
+  | `NONE` | The runner is gone and never recorded a verdict — no drop is coming. Not "not yet". Either it vanished mid-command (`STATE=abandoned` or `interrupted`), or it recorded the end and died before writing the drop. Read the result out of the task dir. |
   | `dry-run` | `--dry-run`; nothing was written to the real inbox. |
 
   The `STATE` column answers a different question — whether the task is still alive:
@@ -159,6 +159,7 @@ Two reasons to reach for this:
   | `running` | No terminal line yet **and** the runner's pid is alive, within its TTL. |
   | `finished` / `timed-out` | The runner said so itself. |
   | `crashed` | The runner failed after the command ran; no terminal drop was sent. |
+  | `interrupted` | The poller marked it at boot: a restart killed it before it ended. |
   | `abandoned` | No terminal line and no runner behind it — usually a poller restart, which takes in-flight tasks with it. Whatever the command wrote before the kill is still on disk. |
   | `unknown` | No status file at all: either a task milliseconds old, or one orphaned before it wrote a line. |
 

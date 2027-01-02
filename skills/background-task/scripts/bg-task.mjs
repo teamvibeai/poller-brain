@@ -214,7 +214,8 @@ const pidAlive = (pid) => {
 // covers pid reuse after a restart, where some unrelated process now owns that number.
 export function lifecycleOf(kv, { now = Date.now(), alive = pidAlive } = {}) {
   if (kv.state) return kv.state // finished | timed-out — the runner said so itself
-  if (kv.runner_crashed) return 'crashed'
+  // container_restart is the poller's mark, written at boot on a task the restart killed.
+  if (kv.runner_crashed) return kv.runner_crashed === 'container_restart' ? 'interrupted' : 'crashed'
   // Nothing written at all: either the runner is a few milliseconds from its first line,
   // or the dir was orphaned before it ever wrote one. Both are consistent with this file,
   // so say so rather than guess — `running` and `abandoned` are each a claim too far.
@@ -239,7 +240,7 @@ export function lifecycleOf(kv, { now = Date.now(), alive = pidAlive } = {}) {
 //             is synchronous, so this window is just process-scheduling slack, not a
 //             network round trip the way the old HTTP path's `UNKNOWN` was.
 //   NONE      nobody is left to drop it. Two routes reach it: the runner vanished
-//             mid-command (`state=abandoned`), or it recorded the end and then died
+//             mid-command (`abandoned` or `interrupted`), or it recorded the end and then died
 //             before writing a verdict — a poller restart, the documented non-durability
 //             edge. Both are "never", not "not yet".
 //   dry-run   --dry-run: nothing was written to the real inbox.
@@ -251,7 +252,9 @@ const DROP_IN_FLIGHT_MS = 5000
 
 function wakeStateOf(kv, state, now) {
   if (kv.dry_run) return 'dry-run'
-  if (kv.runner_crashed) return 'FAILED'
+  if (state === 'interrupted') return 'NONE'
+  // A restart mark next to the task's own terminal state leaves the drop verdict in charge.
+  if (kv.runner_crashed && kv.runner_crashed !== 'container_restart') return 'FAILED'
   const verdict = kv.terminal_drop
   if (verdict) return verdict === 'ok' ? 'dropped' : 'FAILED'
   if (state === 'running') return '-'
