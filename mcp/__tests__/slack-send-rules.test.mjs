@@ -101,7 +101,7 @@ test('without the file nothing changes and nothing is logged', async (t) => {
   const preview = await send('a secret word', { dry_run: true })
   const stderrCalls = stderr.mock.callCount()
   stderr.mock.restore()
-  assert.deepEqual(result, { ok: true, ts: '1000.0002', isError: false })
+  assert.deepEqual(result, { ok: true, ts: '1000.0002', channel: 'C_DEFAULT', thread_ts: null, isError: false })
   assert.equal(preview.warning_codes, undefined)
   assert.equal(preview.would_be_blocked, undefined)
   assert.equal(posts(calls), 1)
@@ -332,6 +332,6 @@ for (const level of ['warn', 'block']) {
 test('without the file blocks are sent unchanged', async (t) => {
   const { send, calls } = fixture(t)
   const result = await send('hello', { blocks: [BLOCK_TYPES.header('secret')] })
-  assert.deepEqual(result, { ok: true, ts: '1000.0002', isError: false })
+  assert.deepEqual(result, { ok: true, ts: '1000.0002', channel: 'C_DEFAULT', thread_ts: null, isError: false })
   assert.equal(posts(calls), 1)
 })

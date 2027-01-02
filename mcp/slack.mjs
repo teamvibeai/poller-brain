@@ -132,6 +132,77 @@ async function slackApi(method, body) {
   return data
 }
 
+// --- send_message delivery outcome ---
+
+// Time limits of send_message: one for the post itself, one shared by the
+// warning reads after an accepted post.
+const sendLimits = { postMs: 30_000, warningReadsMs: 5_000 }
+
+const POSTED_TS_PATTERN = /^\d{1,12}\.\d{1,6}$/
+
+// The request left, but nothing proves whether Slack posted the message. Carries
+// no response body, exception text or message content.
+function deliveryUnknownError() {
+  const error = new Error('delivery_unknown')
+  error.slackDeliveryUnknown = {
+    detail: 'The message may have been posted. Read the thread (the channel for a root post) before sending it again.',
+  }
+  return error
+}
+
+// chat.postMessage with three outcomes: returns the accepted result, throws the
+// Slack error code when nothing was posted, or throws delivery_unknown. Never retries.
+async function postMessage(body) {
+  const controller = new AbortController()
+  const request = {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${BOT_TOKEN}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: controller.signal,
+  }
+  let timer
+  const expired = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort()
+      reject(new Error('timeout'))
+    }, sendLimits.postMs)
+  })
+  let resp
+  let data
+  try {
+    // The limit covers the body too, which can stall after the headers.
+    data = await Promise.race([
+      (async () => {
+        resp = await fetch('https://slack.com/api/chat.postMessage', request)
+        return resp.json()
+      })(),
+      expired,
+    ])
+  } catch {
+    throw deliveryUnknownError()
+  } finally {
+    clearTimeout(timer)
+  }
+  if (resp.status >= 500) throw deliveryUnknownError()
+  if (data?.ok === false) throw new Error(`Slack API chat.postMessage: ${data.error}`)
+  if (resp.ok === false || data?.ok !== true || typeof data.ts !== 'string' || !POSTED_TS_PATTERN.test(data.ts)) {
+    throw deliveryUnknownError()
+  }
+  return data
+}
+
+// Resolves warning checks under one shared limit. A check that fails or does not
+// finish in time yields no warning; it cannot turn an accepted post into an error.
+async function warningsWithinLimit(checks) {
+  let timer
+  const expired = new Promise((resolve) => { timer = setTimeout(resolve, sendLimits.warningReadsMs, null) })
+  try {
+    return await Promise.all(checks.map((check) => Promise.race([check.catch(() => null), expired])))
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 // --- Thread/channel helpers (used by send_message warning + list_thread_participants) ---
 
 // conversations.info results are stable for the session — cache to avoid repeat calls.
@@ -505,10 +576,12 @@ function convertPipeTablesToBlocks(text) {
 // is the message's whole prose and can be arbitrarily long (DevGuru diff-check).
 // The session log is the measurement rail for #184 phase 3 and for the #108
 // counting that predates it; neither should depend on message length.
-function buildSendResponse({ ts, transformed, warnings }) {
+function buildSendResponse({ ts, channel, thread_ts, transformed, warnings }) {
   const finalWarnings = (warnings || []).filter(Boolean)
   const response = { ok: true, ts }
   if (finalWarnings.length) response.warning_codes = finalWarnings.map((w) => w.code)
+  response.channel = channel
+  response.thread_ts = thread_ts || null
   if (transformed) response.transformed = transformed
   if (finalWarnings.length) response.warnings = finalWarnings
   return response
@@ -1409,7 +1482,14 @@ async function handleTool(name, args) {
         }
         throw error
       }
-      const result = await slackApi('chat.postMessage', body)
+      let result
+      try {
+        result = await postMessage(body)
+      } catch (e) {
+        // It may be in Slack, so a repeat has to be flagged.
+        if (e.slackDeliveryUnknown) recentSends.record(sent)
+        throw e
+      }
       // Recorded before the modal steps: the message is posted even if they fail.
       const duplicateWarning = recentSends.record(sent)
 
@@ -1479,23 +1559,24 @@ async function handleTool(name, args) {
         }
       }
 
-      // Best-effort warning: did we forget to tag the last non-self speaker?
-      // Computed after send so warning never delays delivery; agent can
-      // follow up with a tagged message if needed. Pass result.ts so the
-      // lookback skips the just-sent message (self) — eliminates the race
-      // where self appears as last_speaker. See teamvibeai/teamvibe.ai#108.
-      const warning = await computeMissingTagWarning(channel, thread_ts, effectiveText, result.ts)
-      // Did we reply into a thread the user isn't in? Reads args.thread_ts (not
-      // the resolved thread_ts) because the guardrail must tell an explicit
-      // override apart from the omitted default. See teamvibeai/teamvibe.ai#184.
-      const overrideWarning = await resolveThreadOverrideWarning(args.thread_ts, DEFAULT_THREAD_TS)
+      // Best-effort warnings, computed after send so they never delay delivery.
+      const [warning, overrideWarning] = await warningsWithinLimit([
+        // Did we forget to tag the last non-self speaker? Pass result.ts so the
+        // lookback skips the just-sent message (self) — eliminates the race
+        // where self appears as last_speaker. See teamvibeai/teamvibe.ai#108.
+        computeMissingTagWarning(channel, thread_ts, effectiveText, result.ts),
+        // Did we reply into a thread the user isn't in? Reads args.thread_ts (not
+        // the resolved thread_ts) because the guardrail must tell an explicit
+        // override apart from the omitted default. See teamvibeai/teamvibe.ai#184.
+        resolveThreadOverrideWarning(args.thread_ts, DEFAULT_THREAD_TS),
+      ])
       // One signal per branch (DevGuru): the convert branch echoes `transformed`
       // and suppresses the #224 table warning (the table was handled); the
       // opt-out/passthrough branch keeps the table warning. missing_recipient_tag
       // is an orthogonal concern and applies to both.
       const warnings = [...rules.warnings, duplicateWarning, warning, overrideWarning]
       if (!transformed?.table_moved_to && tableWarning) warnings.push(tableWarning)
-      return buildSendResponse({ ts: result.ts, transformed, warnings })
+      return buildSendResponse({ ts: result.ts, channel, thread_ts, transformed, warnings })
     }
 
     case 'delete_message':
@@ -2057,6 +2138,7 @@ async function handleRequest(req) {
           ...(e.slackDeleteCode ? { detail: e.message } : {}),
           ...e.slackModalFailure,
           ...e.sendRuleFailure,
+          ...e.slackDeliveryUnknown,
         }
         const result = name === 'delete_message'
           ? buildDeleteResponse(e.slackDeleteAudit || createDeleteAudit(args, 'invalid_arguments'), failure)
