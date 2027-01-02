@@ -46,6 +46,8 @@ function brain(t, { today, newestDaysAgo = 3, promoted = false, olderPromoted = 
     assert.equal(result.status, 0, result.stderr)
   }
   git('init', '-q')
+  // Detached auto maintenance can touch .git after a commit returns and break brain snapshots.
+  git('config', 'maintenance.auto', 'false')
   for (const days of [newestDaysAgo + 1, newestDaysAgo]) {
     writeFileSync(join(dir, 'reports', `${dateAgo(days)}-memory-consolidation.json`), '{"operationType":"consolidation"}\n')
     // TODAY.md content here predates the newest report, so it is not new material.
@@ -1170,6 +1172,8 @@ function freshBrain(t, gitHistory = true) {
   if (gitHistory) {
     for (const args of [
       ['init', '-q'],
+      // Detached auto maintenance can touch .git after the commit returns and break brain snapshots.
+      ['config', 'maintenance.auto', 'false'],
       ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-q', '--allow-empty', '-m', 'new brain'],
     ]) {
       const result = spawnSync('git', args, { cwd: dir, encoding: 'utf8', env: {
