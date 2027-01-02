@@ -258,3 +258,13 @@ for the one-time migration note.
   "context": "MCP fetch_failed errors occur 2-3x per session when calling read_thread. Retrying works but adds latency."
 }
 ```
+
+## get_feedback
+
+Read the state of feedback: `mcp__teamvibe-api__get_feedback({"feedbackId":"..."})`.
+Returns `feedbackId`, `status`, `updatedAt`, `issueUrl`, `issueSyncedAt`.
+
+- Keep the `feedbackId` that `submit_feedback` returned.
+- Check it before reporting the same problem again; add new evidence only when it changes something.
+- `not_found` also covers feedback of another channel.
+- `unavailable` says nothing about the feedback.
