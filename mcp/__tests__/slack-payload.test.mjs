@@ -148,9 +148,9 @@ const TABLE = '| úkol | stav |\n|---|---|\n| deploy | ✅ |'
   ok('f code survives truncation despite long fallback_text', truncate(JSON.stringify(r)).includes('missing_recipient_tag'))
   ok('f full warnings still returned to the agent', r.warnings.length === 1 && r.warnings[0].detail.length === 300)
 
-  const clean = buildSendResponse({ ts: '1.1', transformed: null, warnings: [null, null] })
+  const clean = buildSendResponse({ ts: '1.1', channel: 'C1', thread_ts: undefined, transformed: null, warnings: [null, null] })
   ok('f no warnings → no warning_codes key', !('warning_codes' in clean) && !('warnings' in clean))
-  ok('f clean response is unchanged shape', JSON.stringify(clean) === '{"ok":true,"ts":"1.1"}')
+  ok('f clean response is unchanged shape', JSON.stringify(clean) === '{"ok":true,"ts":"1.1","channel":"C1","thread_ts":null}')
 
   const two = buildSendResponse({ ts: '1.1', transformed: null, warnings: [warn, { code: 'thread_ts_override_unjustified', detail: 'y'.repeat(450) }] })
   ok('f both codes survive truncation together', truncate(JSON.stringify(two)).includes('thread_ts_override_unjustified'))

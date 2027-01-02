@@ -193,7 +193,7 @@ for (const dry_run of [undefined, false]) {
     if (dry_run !== undefined) args.dry_run = dry_run
     const { result, envelope } = await call('send_message', args)
     assert.ok(!envelope.isError)
-    assert.deepEqual(result, { ok: true, ts: TS })
+    assert.deepEqual(result, { ok: true, ts: TS, channel: 'CDEFAULT', thread_ts: '1000.000001' })
     assert.equal(calls[0].method, 'chat.postMessage')
     assert.equal(calls[0].raw, '{"channel":"CDEFAULT","text":"ordinary reply","unfurl_links":false,"unfurl_media":false,"thread_ts":"1000.000001"}')
   }))
